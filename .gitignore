@@ -15,3 +15,4 @@ data/
 .db-backups/
 .tmp-pin-demo/
 .tmp-gh-auth/
+artifacts/

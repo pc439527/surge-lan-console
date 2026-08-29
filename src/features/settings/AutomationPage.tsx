@@ -85,17 +85,24 @@ export function AutomationPage() {
               </div>
             </CardHeader>
             <CardContent className="max-h-[520px] divide-y divide-border/50 overflow-y-auto pr-1">
-              {runs.data?.length ? runs.data.map((run) => (
-                <div key={run.id} className="py-2.5 first:pt-0 last:pb-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <StatusBadge status={run.status} />
-                    <span className="font-mono text-[11px] text-text-tertiary">{run.durationMs}ms</span>
+              {runs.data?.length ? runs.data.map((run) => {
+                const job = jobs.data?.find((j) => j.id === run.jobId);
+                const runLabel = job
+                  ? `${jobLabel(job.type)} · ${job.connectionId ? connections.find((c) => c.id === job.connectionId)?.name ?? job.connectionId : "全局"}`
+                  : run.jobId;
+                return (
+                  <div key={run.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusBadge status={run.status} />
+                      <span className="font-mono text-[11px] text-text-tertiary">{run.durationMs}ms</span>
+                    </div>
+                    <p className="mt-1 truncate text-xs font-medium text-text-primary" title={run.jobId}>{runLabel}</p>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-text-tertiary">{run.jobId}</p>
+                    <p className="mt-0.5 text-[11px] text-text-tertiary">{new Date(run.finishedAt).toLocaleString()}</p>
+                    {run.message && <p className="mt-1 line-clamp-2 text-[11px] text-danger">{run.message}</p>}
                   </div>
-                  <p className="mt-1 truncate font-mono text-[11px] text-text-secondary">{run.jobId}</p>
-                  <p className="mt-0.5 text-[11px] text-text-tertiary">{new Date(run.finishedAt).toLocaleString()}</p>
-                  {run.message && <p className="mt-1 line-clamp-2 text-[11px] text-danger">{run.message}</p>}
-                </div>
-              )) : <p className="py-5 text-center text-sm text-text-secondary">暂无运行记录。</p>}
+                );
+              }) : <p className="py-5 text-center text-sm text-text-secondary">暂无运行记录。</p>}
             </CardContent>
           </Card>
           <Card>

@@ -10,7 +10,7 @@ import {
 import type { EventBus } from "./event-bus.js";
 import { parseSurgeEvents } from "./event-collector.js";
 import { CoreError } from "./errors.js";
-import { parsePolicyNodeHealth } from "./policy-health.js";
+import { collectNodeQuality } from "./node-quality-collector.js";
 import { parsePolicyTrafficMetrics } from "./policy-traffic.js";
 import { ProfileHistoryService } from "./profile-history.js";
 import { RetentionService } from "./retention-service.js";
@@ -193,7 +193,8 @@ export class SchedulerService {
     let run: JobRun;
 
     try {
-      await this.perform(job, manual);
+      const resultMessage = await this.perform(job, manual);
+      if (typeof resultMessage === "string" && resultMessage.length > 0) message = resultMessage;
       this.publishJobRecovery(job);
     } catch (error) {
       status = "error";
@@ -221,7 +222,7 @@ export class SchedulerService {
     return run;
   }
 
-  private async perform(job: JobRow, manual: boolean): Promise<void> {
+  private async perform(job: JobRow, manual: boolean): Promise<string | void> {
     if (job.type === "daily-digest") { this.runDailyDigest(); return; }
     if (job.type === "database-backup") {
       if (!this.backups) throw new CoreError("backup_unavailable", 409, "当前数据库不支持持久化备份。");
@@ -237,7 +238,7 @@ export class SchedulerService {
         case "metrics": await this.collectMetrics(job.connection_id, credentials); return;
         case "events": await this.collectEvents(job.connection_id, credentials); return;
         case "dns-health": await this.runDnsHealth(job, credentials); return;
-        case "node-health": await this.runNodeHealth(job.connection_id, credentials); return;
+        case "node-health": return this.runNodeHealth(job.connection_id, credentials);
         case "profile-snapshot": await this.runProfileSnapshot(job.connection_id, credentials, "scheduled"); return;
         case "profile-reload": await this.runProfileReload(job.connection_id, credentials); return;
         default: throw new CoreError("unknown_job_type", 500, "未知自动任务类型。");
@@ -332,14 +333,13 @@ export class SchedulerService {
     }
   }
 
-  private async runNodeHealth(connectionId: string, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<void> {
-    const result = await this.surge.request(credentials, "GET", "/v1/policy_groups/test_results", null, {}, 10_000);
-    if (result.statusCode < 200 || result.statusCode >= 300) {
-      throw new CoreError("policy_health_error", 502, `策略节点测试结果 API 返回 HTTP ${result.statusCode}。`);
-    }
-
-    this.storeSample(connectionId, "node-quality", result.body);
-    const nodes = parsePolicyNodeHealth(result.body);
+  private async runNodeHealth(connectionId: string, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<string> {
+    // Phase 16: actively benchmark every policy group instead of passively
+    // reading /v1/policy_groups/test_results, which many Surge builds leave
+    // unsupported or empty — that was why historic node quality stayed empty.
+    const result = await collectNodeQuality(this.surge, credentials);
+    this.storeSample(connectionId, "node-quality", Buffer.from(JSON.stringify(result.snapshot)));
+    const nodes = result.snapshot.nodes;
     for (const node of nodes) {
       const fingerprint = `policy-node:${connectionId}:${node.key}`;
       const memberships = node.groups.length > 0 ? ` · ${node.groups.join(" / ")}` : "";
@@ -365,6 +365,7 @@ export class SchedulerService {
         });
       }
     }
+    return `${result.snapshot.nodes.length} nodes · ${result.reachableCount} reachable · ${result.latencySampleCount} latency samples${result.degraded ? " · degraded" : ""}`;
   }
 
   private async runProfileSnapshot(

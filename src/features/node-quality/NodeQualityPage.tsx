@@ -12,7 +12,7 @@ import { DataEmpty, ErrorStateView } from "@/components/data-state";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { usePolicyGroupsQuery, usePolicyTestResultsQuery, useTestAllGroupsMutation } from "@/features/policies/policies-queries";
-import { coreApi, type HealthAnalyticsRange } from "@/lib/core-api";
+import { coreApi, type HealthAnalyticsRange, type PolicyHealthCollectorStatus } from "@/lib/core-api";
 import { cn } from "@/lib/cn";
 import { NodeLatencyBadge } from "./NodeLatencyBadge";
 import { dedupeNodeQualities, nodeQuality, rankNodes } from "./node-quality";
@@ -32,6 +32,13 @@ export function NodeQualityPage() {
     queryFn: () => coreApi.getPolicyHealthAnalytics(connectionId!, historyRange),
     enabled: !!client && !!connectionId,
     staleTime: 60_000,
+  });
+  const collectorStatus = useQuery({
+    queryKey: ["core", "analytics", "policy-health-status", connectionId],
+    queryFn: () => coreApi.getPolicyHealthCollectorStatus(connectionId!),
+    enabled: !!client && !!connectionId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
   const rows = useMemo(
     () => rankNodes(dedupeNodeQualities(
@@ -158,6 +165,7 @@ export function NodeQualityPage() {
             ))}
           </div>
         </CardHeader>
+        <CollectorStatus status={collectorStatus.data} loading={collectorStatus.isLoading} />
         <CardContent className="p-0">
           {history.isLoading ? (
             <div className="space-y-2 p-5"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /></div>
@@ -330,6 +338,64 @@ export function NodeQualityPage() {
       )}
     </div>
   );
+}
+
+function CollectorStatus({ status, loading }: { status: PolicyHealthCollectorStatus | undefined; loading: boolean }) {
+  if (loading && !status) {
+    return <div className="px-5 pb-4"><Skeleton className="h-8 w-full max-w-lg" /></div>;
+  }
+  if (!status) return null;
+
+  const { lastRun, lastSample, nextRunAt } = status;
+  if (!lastRun && !lastSample) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pb-4 text-xs text-text-secondary">
+        <span className="inline-flex items-center gap-2">
+          <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary" aria-hidden="true" />
+          等待首次后台采样
+        </span>
+        <span className="text-text-tertiary">Node Quality Collector 在后台主动测速并写入历史记录。</span>
+      </div>
+    );
+  }
+
+  if (lastRun?.status === "error") {
+    return (
+      <div className="mx-5 mb-4 rounded-[12px] border border-danger/25 bg-danger/[0.045] px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="inline-flex items-center gap-2 font-medium text-danger">
+            <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden="true" />
+            最近采样失败
+          </span>
+          {nextRunAt && <span className="text-text-tertiary">下次采样 {new Date(nextRunAt).toLocaleString()}</span>}
+        </div>
+        {lastRun.message && <p className="mt-1 line-clamp-2 text-xs leading-5 text-text-secondary">{errorSummary(lastRun.message)}</p>}
+      </div>
+    );
+  }
+
+  const healthy = lastRun === null || lastRun.status === "success";
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-5 pb-4 text-xs">
+      <span className="inline-flex items-center gap-2 font-medium text-text-primary">
+        <span className={cn("h-1.5 w-1.5 rounded-full", healthy ? "bg-success" : "bg-text-tertiary")} aria-hidden="true" />
+        {healthy ? "Collector 正常" : "Collector 状态未知"}
+      </span>
+      {lastSample && (
+        <>
+          <span className="text-text-secondary">最近采样 <span className="font-mono tabular-nums text-text-primary">{new Date(lastSample.sampledAt).toLocaleString()}</span></span>
+          <span className="text-text-secondary">{lastSample.nodeCount} 节点 · {lastSample.reachableCount} 可达{lastSample.degraded ? " · 降级（无延迟数据）" : ""}</span>
+        </>
+      )}
+      {nextRunAt && <span className="text-text-secondary">下次采样 <span className="font-mono tabular-nums text-text-primary">{new Date(nextRunAt).toLocaleString()}</span></span>}
+    </div>
+  );
+}
+
+function errorSummary(raw: string): string {
+  const trimmed = raw.trim();
+  const suffix = "…";
+  return trimmed.length > 160 ? trimmed.slice(0, 160) + suffix : trimmed;
 }
 
 function MiniMetric({ label, value }: { label: string; value: string }) {

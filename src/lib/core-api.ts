@@ -54,6 +54,18 @@ const policyHealthStatSchema = z.object({
   lastReachable: z.boolean(), lastSampledAt: z.string(),
 });
 const policyHealthAnalyticsSchema = z.object({ connectionId: z.string(), range: healthRangeSchema, nodes: z.array(policyHealthStatSchema) });
+const policyHealthCollectorRunSchema = z.object({
+  status: z.enum(["success", "error", "skipped"]), finishedAt: z.string(), message: z.string().nullable(),
+});
+const policyHealthCollectorSampleSchema = z.object({
+  sampledAt: z.string(), nodeCount: z.number(), reachableCount: z.number(), latencySampleCount: z.number(), degraded: z.boolean(),
+});
+const policyHealthStatusSchema = z.object({
+  connectionId: z.string(),
+  lastRun: policyHealthCollectorRunSchema.nullable(),
+  lastSample: policyHealthCollectorSampleSchema.nullable(),
+  nextRunAt: z.string().nullable(),
+});
 const errorTrendPointSchema = z.object({ bucketStart: z.string(), surgeWarnings: z.number(), surgeErrors: z.number(), jobFailures: z.number(), total: z.number() });
 const errorAnalyticsSchema = z.object({ connectionId: z.string(), range: healthRangeSchema, points: z.array(errorTrendPointSchema), notificationFailuresGlobal: z.number() });
 const runtimeTrendPointSchema = z.object({
@@ -98,6 +110,9 @@ export type DnsTrendPoint = z.infer<typeof dnsTrendPointSchema>;
 export type DnsAnalytics = z.infer<typeof dnsAnalyticsSchema>;
 export type PolicyHealthStat = z.infer<typeof policyHealthStatSchema>;
 export type PolicyHealthAnalytics = z.infer<typeof policyHealthAnalyticsSchema>;
+export type PolicyHealthCollectorRun = z.infer<typeof policyHealthCollectorRunSchema>;
+export type PolicyHealthCollectorSample = z.infer<typeof policyHealthCollectorSampleSchema>;
+export type PolicyHealthCollectorStatus = z.infer<typeof policyHealthStatusSchema>;
 export type ErrorTrendPoint = z.infer<typeof errorTrendPointSchema>;
 export type ErrorAnalytics = z.infer<typeof errorAnalyticsSchema>;
 export type RuntimeTrendPoint = z.infer<typeof runtimeTrendPointSchema>;
@@ -167,6 +182,7 @@ export const coreApi = {
   getPolicyTrafficAnalytics: (connectionId: string, range: TrafficAnalyticsRange = "24h"): Promise<PolicyTrafficAnalytics> => request(() => client.get("/analytics/policy-traffic", { params: { connectionId, range } }), policyTrafficAnalyticsSchema),
   getDnsAnalytics: (connectionId: string, range: HealthAnalyticsRange = "24h"): Promise<DnsAnalytics> => request(() => client.get("/analytics/dns", { params: { connectionId, range } }), dnsAnalyticsSchema),
   getPolicyHealthAnalytics: (connectionId: string, range: HealthAnalyticsRange = "24h"): Promise<PolicyHealthAnalytics> => request(() => client.get("/analytics/policy-health", { params: { connectionId, range } }), policyHealthAnalyticsSchema),
+  getPolicyHealthCollectorStatus: (connectionId: string): Promise<PolicyHealthCollectorStatus> => request(() => client.get("/analytics/policy-health/status", { params: { connectionId } }), policyHealthStatusSchema),
   getErrorAnalytics: (connectionId: string, range: HealthAnalyticsRange = "24h"): Promise<ErrorAnalytics> => request(() => client.get("/analytics/errors", { params: { connectionId, range } }), errorAnalyticsSchema),
   getRuntimeAnalytics: (connectionId: string, range: HealthAnalyticsRange = "24h"): Promise<RuntimeAnalytics> => request(() => client.get("/analytics/runtime", { params: { connectionId, range } }), runtimeAnalyticsSchema),
 

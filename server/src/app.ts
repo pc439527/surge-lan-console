@@ -338,6 +338,14 @@ export function createCoreApp(options: CoreAppOptions) {
         sendJson(response, 200, { connectionId, range, nodes: healthAnalytics.queryPolicy(connectionId, range) });
         return;
       }
+      if (method === "GET" && pathname === "/api/analytics/policy-health/status") {
+        requireSession(sessions, sessionToken);
+        const connectionId = url.searchParams.get("connectionId")?.trim() ?? "";
+        if (!connectionId) throw new CoreError("connection_required", 400, "Node Quality Collector 状态需要 connectionId。");
+        connections.get(connectionId);
+        sendJson(response, 200, { connectionId, ...healthAnalytics.queryPolicyStatus(connectionId) });
+        return;
+      }
       if (method === "GET" && pathname === "/api/analytics/errors") {
         requireSession(sessions, sessionToken);
         const connectionId = url.searchParams.get("connectionId")?.trim() ?? "";
