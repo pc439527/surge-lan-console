@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { DataEmpty, ErrorStateView } from "@/components/data-state";
-import { formatEventTime } from "@/lib/format";
+import { formatEventTimestamp } from "@/lib/format";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useEventsQuery, type DisplayEvent } from "@/features/shared/queries";
 import { coreApi, type ErrorTrendPoint, type HealthAnalyticsRange } from "@/lib/core-api";
@@ -89,7 +89,7 @@ export function EventsPage() {
           { label: "错误", value: counts.error, detail: "当前 Surge Event", tone: counts.error > 0 ? "danger" : "success" },
           { label: "警告", value: counts.warn, detail: "当前 Surge Event", tone: counts.warn > 0 ? "warning" : "muted" },
           { label: "历史异常", value: historyTotals.total, detail: historyRange === "24h" ? "过去 24 小时" : "过去 7 天", tone: historyTotals.total > 0 ? "warning" : "success" },
-          { label: "最新事件", value: events[0] ? formatEventTime(events[0].time) : "—", detail: `${events.length} 条实时事件`, tone: "muted" },
+          { label: "最新事件", value: events[0] ? formatEventTimestamp(events[0].time) : "—", detail: `${events.length} 条实时事件`, tone: "muted" },
         ]}
       />
 
@@ -175,7 +175,7 @@ export function EventsPage() {
                     evt.level === "warn" && "bg-warning/[0.025]",
                   )}
                 >
-                  <span className="pt-0.5 font-mono text-xs tabular-nums text-text-tertiary">{formatEventTime(evt.time)}</span>
+                  <span className="pt-0.5 font-mono text-xs tabular-nums text-text-tertiary">{formatEventTimestamp(evt.time)}</span>
                   <Badge variant={variant(evt.level)} className="mt-0.5 uppercase">{evt.level}</Badge>
                   <span className={cn("min-w-0 break-words text-[13px] leading-5 text-text-primary", evt.level === "error" && "font-medium")}>{evt.message}</span>
                 </div>

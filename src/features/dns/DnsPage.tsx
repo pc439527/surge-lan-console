@@ -176,16 +176,16 @@ export function DnsPage() {
                 <DataEmpty title="动态缓存为空" description="当前 Surge 实例没有返回缓存条目。" compact />
               ) : (
                 <>
-                  <div className="hidden overflow-x-auto md:block">
+                  <div className="hidden max-h-[560px] overflow-y-auto overflow-x-auto md:block">
                     <table className="w-full border-collapse">
                       <thead>
                         <tr className="border-b border-border">
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">域名</th>
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">IP</th>
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">服务器</th>
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">路径</th>
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">查询</th>
-                          <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">TTL</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">域名</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">IP</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">服务器</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">路径</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">查询</th>
+                          <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">TTL</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -193,7 +193,7 @@ export function DnsPage() {
                       </tbody>
                     </table>
                   </div>
-                  <div className="space-y-2 md:hidden">
+                  <div className="max-h-[560px] space-y-2 overflow-y-auto md:hidden">
                     {filteredCache.map((entry, i) => (
                       <div key={`${entry.domain}-${i}`} className="rounded-[14px] bg-elevated/55 px-3 py-3">
                         <div className="flex items-center justify-between gap-2">
@@ -213,15 +213,15 @@ export function DnsPage() {
             ) : filteredLocal.length === 0 ? (
               <DataEmpty title="没有本地记录" description="当前配置没有本地 DNS 映射（/etc/hosts 或 Surge local DNS）。" compact />
             ) : (
-              <div className="overflow-x-auto">
+              <div className="max-h-[400px] overflow-y-auto overflow-x-auto">
                 <table className="w-full border-collapse">
                   <thead>
                     <tr className="border-b border-border">
-                      <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">域名</th>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">地址</th>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">来源</th>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">DNS</th>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-text-tertiary">注释</th>
+                      <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">域名</th>
+                      <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">地址</th>
+                      <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">来源</th>
+                      <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">DNS</th>
+                      <th className="sticky top-0 z-10 bg-surface px-3 py-2 text-left text-xs font-medium text-text-tertiary">注释</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -232,6 +232,7 @@ export function DnsPage() {
             )}
           </CardContent>
           <p className="px-5 pb-4 pt-1 text-xs leading-relaxed text-text-tertiary">
+            {tab === "dynamic" ? `动态缓存共 ${filteredCache.length} 条 · 列表内部滚动，头部固定。` : `本地记录 ${filteredLocal.length} 条`}
             服务器 = DNS 解析来源 · 路径 = 解析链路 · 查询 = 单次解析耗时 · TTL = 缓存剩余时间。
           </p>
         </Card>

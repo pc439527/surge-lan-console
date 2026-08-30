@@ -43,6 +43,26 @@ export function formatEventTime(ts: number): string {
   return d.toLocaleTimeString("zh-CN", { hour12: false });
 }
 
+/**
+ * Phase 16 P2 (real-device review): the Events stream is time-ordered across
+ * days, but showing only HH:mm:ss makes older days look like "future times".
+ * Today's events keep the compact clock; events from other days carry a date
+ * (MM-DD, plus the year when it differs from the current year).
+ */
+export function formatEventTimestamp(ts: number, now: number = Date.now()): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "—";
+  const today = new Date(now);
+  const sameDay = d.getFullYear() === today.getFullYear()
+    && d.getMonth() === today.getMonth()
+    && d.getDate() === today.getDate();
+  const time = d.toLocaleTimeString("zh-CN", { hour12: false });
+  if (sameDay) return time;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const monthDay = pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + time;
+  return d.getFullYear() === today.getFullYear() ? monthDay : d.getFullYear() + "-" + monthDay;
+}
+
 export function formatMsTimestamp(ms: number): string {
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—";

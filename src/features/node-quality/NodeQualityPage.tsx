@@ -175,9 +175,9 @@ export function NodeQualityPage() {
             <DataEmpty title="暂无历史节点质量" description="等待后台 Node Quality Collector 产生采样后，这里会显示 P50、P95 与可用率。" compact />
           ) : (
             <>
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden max-h-[480px] overflow-y-auto overflow-x-auto md:block">
                 <table className="w-full min-w-[820px] border-collapse">
-                  <thead className="bg-surface-panel/95">
+                  <thead className="sticky top-0 z-[1] bg-surface-panel/95">
                     <tr className="border-b border-border text-left text-xs text-text-tertiary">
                       <th className="px-5 py-3 font-medium">节点</th>
                       <th className="px-3 py-3 font-medium">所属策略组</th>
@@ -203,7 +203,7 @@ export function NodeQualityPage() {
                   </tbody>
                 </table>
               </div>
-              <div className="space-y-2 p-3 md:hidden">
+              <div className="max-h-[480px] space-y-2 overflow-y-auto p-3 md:hidden">
                 {history.data.nodes.map((node) => (
                   <div key={node.key} className="rounded-[14px] bg-surface-tertiary/45 p-3.5">
                     <div className="flex items-start justify-between gap-3">
@@ -273,7 +273,7 @@ export function NodeQualityPage() {
               <DataEmpty title="没有匹配的节点" description="调整状态筛选或搜索条件后重试。" compact />
             ) : (
               <>
-                <div className="hidden overflow-x-auto md:block">
+                <div className="hidden max-h-[640px] overflow-y-auto overflow-x-auto md:block">
                   <table className="w-full min-w-[760px] border-collapse">
                     <thead className="sticky top-0 z-[1] bg-surface-panel/95 backdrop-blur-md">
                       <tr className="border-b border-border text-left text-xs text-text-tertiary">
@@ -310,7 +310,7 @@ export function NodeQualityPage() {
                     </tbody>
                   </table>
                 </div>
-                <div className="space-y-2 p-3 md:hidden">
+                <div className="max-h-[640px] space-y-2 overflow-y-auto p-3 md:hidden">
                   {filteredRows.map((row, index) => (
                     <div key={row.id} className="rounded-[14px] bg-surface-tertiary/45 p-3.5">
                       <div className="flex items-start justify-between gap-3">

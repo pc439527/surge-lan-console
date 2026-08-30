@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { TrafficChart } from "@/features/traffic/TrafficChart";
-import { formatTime, formatEventTime, formatUptime } from "@/lib/format";
+import { formatEventTime, formatMsTimestamp, formatUptime } from "@/lib/format";
 import { BUILD_INFO } from "@/lib/version";
 import { normalizeEpoch } from "@/api/normalize";
 import { useSurgeClientState } from "@/app/surge-client-context";
@@ -333,7 +333,7 @@ export function DashboardPage() {
             ) : (
               recent.data?.slice(0, 6).map((req) => (
                 <div key={req.id} className="flex items-center gap-3 border-b border-border/45 px-1 py-2.5 last:border-b-0 hover:bg-elevated/45">
-                  <span className="w-12 shrink-0 font-mono text-xs text-text-tertiary">{formatTime(new Date(req.startDate).toISOString())}</span>
+                  <span className="w-12 shrink-0 font-mono text-xs text-text-tertiary">{formatRecentRequestTime(req.startDate)}</span>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-text-primary">{hostOf(req.URL)}</span>
                   <Badge variant={statusColor(req.status)}>{statusText(req.status)}</Badge>
                 </div>
@@ -422,6 +422,18 @@ function HistoricalTrafficNotice({ title, detail }: { title: string; detail: str
       <p className="max-w-md text-xs leading-5 text-text-tertiary">{detail}</p>
     </div>
   );
+}
+
+/**
+ * Dashboard recent-request time (Phase 16 P1, real-device review).
+ * Surge returns startDate in Unix SECONDS on tvOS; feeding it straight into
+ * new Date() treats seconds as milliseconds and lands in 1970 ("00:41:19").
+ * normalizeEpoch handles seconds/ms; invalid/absent timestamps render "—".
+ */
+export function formatRecentRequestTime(raw: number): string {
+  const ms = normalizeEpoch(raw);
+  if (ms === undefined) return "—";
+  return formatMsTimestamp(ms);
 }
 
 function WidgetError({ label }: { label: string }) {
