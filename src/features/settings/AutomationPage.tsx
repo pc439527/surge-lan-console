@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Clock3, Loader2, Play, RefreshCw, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
@@ -22,12 +22,28 @@ const JOBS_KEY = ["core", "automation", "jobs"] as const;
 const RUNS_KEY = ["core", "automation", "runs"] as const;
 const BACKUPS_KEY = ["core", "backups"] as const;
 const RUNS_PREVIEW_LIMIT = 20;
+// Phase 16 P2 review: ONE runs query (up to the API cap) doubles as the
+// per-job "上次成功/上次失败" source — no N+1 polling per JobRow.
+const RUNS_WINDOW_LIMIT = 500;
 
 export function AutomationPage() {
   const queryClient = useQueryClient();
   const connections = useConnectionStore((s) => s.connections);
   const jobs = useQuery({ queryKey: JOBS_KEY, queryFn: coreApi.listJobs, refetchInterval: 15_000 });
-  const runs = useQuery({ queryKey: RUNS_KEY, queryFn: () => coreApi.listJobRuns(RUNS_PREVIEW_LIMIT), refetchInterval: 10_000 });
+  const runs = useQuery({ queryKey: RUNS_KEY, queryFn: () => coreApi.listJobRuns(RUNS_WINDOW_LIMIT), refetchInterval: 10_000 });
+  const previewRuns = runs.data?.slice(0, RUNS_PREVIEW_LIMIT) ?? [];
+  // Latest success/failure per jobId, aggregated client-side from the single
+  // window query (runs are newest-first, so the first hit per status wins).
+  const runsByJob = useMemo(() => {
+    const summary = new Map<string, JobRunSummary>();
+    for (const run of runs.data ?? []) {
+      const entry = summary.get(run.jobId) ?? { lastSuccessAt: null, lastFailureAt: null };
+      if (run.status === "success" && entry.lastSuccessAt === null) entry.lastSuccessAt = run.finishedAt;
+      if (run.status === "error" && entry.lastFailureAt === null) entry.lastFailureAt = run.finishedAt;
+      summary.set(run.jobId, entry);
+    }
+    return summary;
+  }, [runs.data]);
   const backups = useQuery({ queryKey: BACKUPS_KEY, queryFn: coreApi.listBackups, refetchInterval: 60_000 });
   const refresh = async () => {
     await Promise.all([
@@ -56,6 +72,9 @@ export function AutomationPage() {
             <p className="text-xs text-text-tertiary">
               默认：Metrics 60s、Events 30s、DNS 10min、Node Quality 30min、配置快照 6h、SQLite Backup 24h。Profile Reload 与 Daily Digest 默认关闭。
             </p>
+            <p className="mt-1 text-xs leading-5 text-text-tertiary">
+              Profile Reload 是会对 Surge 执行真实写操作的任务（POST /v1/profiles/reload），启用前请阅读行内说明并确认；它与只读的配置快照不同。
+            </p>
           </CardHeader>
           <CardContent className="space-y-2">
             {jobs.isLoading ? (
@@ -66,6 +85,7 @@ export function AutomationPage() {
                   key={job.id}
                   job={job}
                   connectionName={job.connectionId ? connections.find((c) => c.id === job.connectionId)?.name ?? job.connectionId : "全局"}
+                  runSummary={runsByJob.get(job.id) ?? { lastSuccessAt: null, lastFailureAt: null }}
                   onChanged={refresh}
                 />
               ))
@@ -85,7 +105,7 @@ export function AutomationPage() {
               </div>
             </CardHeader>
             <CardContent className="max-h-[520px] divide-y divide-border/50 overflow-y-auto pr-1">
-              {runs.data?.length ? runs.data.map((run) => {
+              {previewRuns.length ? previewRuns.map((run) => {
                 const job = jobs.data?.find((j) => j.id === run.jobId);
                 const runLabel = job
                   ? `${jobLabel(job.type)} · ${job.connectionId ? connections.find((c) => c.id === job.connectionId)?.name ?? job.connectionId : "全局"}`
@@ -246,11 +266,33 @@ function backupSourceMeta(source: BackupInfo["source"]): { label: string; varian
   return { label: "手动", variant: "info" };
 }
 
-function JobRow({ job, connectionName, onChanged }: { job: ScheduledJob; connectionName: string; onChanged: () => Promise<void> }) {
+interface JobRunSummary {
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+}
+
+function JobRow({ job, connectionName, runSummary, onChanged }: { job: ScheduledJob; connectionName: string; runSummary: JobRunSummary; onChanged: () => Promise<void> }) {
   const [interval, setIntervalValue] = useState(String(job.intervalSeconds));
   const update = useMutation({ mutationFn: (input: { enabled?: boolean; intervalSeconds?: number }) => coreApi.updateJob(job.id, input), onSuccess: onChanged, onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "更新任务失败") });
   const run = useMutation({ mutationFn: () => coreApi.runJob(job.id), onSuccess: async () => { toast.success(`${jobLabel(job.type)} 执行完成`); await onChanged(); }, onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "任务执行失败") });
+  // Phase 16 P2 review: per-job "上次成功/失败" comes from the SINGLE windowed
+  // runs query aggregated in the parent — no per-row polling (N+1).
   const minimum = jobMinInterval(job.type);
+  const lastSuccessAt = runSummary.lastSuccessAt;
+  const lastFailureAt = runSummary.lastFailureAt;
+
+  // Profile Reload issues a real write to Surge (POST /v1/profiles/reload).
+  // Enabling it requires an explicit confirmation — never a silent toggle.
+  const toggleEnabled = (enabled: boolean) => {
+    if (enabled && job.type === "profile-reload") {
+      const confirmed = window.confirm(
+        "Profile Reload 会对 Surge 执行真实写操作：POST /v1/profiles/reload 将重新加载当前配置文件。\n\n它与「配置快照」（只读抓取 + SHA-256，不修改 Surge）不同。只有在你确认需要刷新设备配置时才应启用。",
+      );
+      if (!confirmed) return;
+    }
+    update.mutate({ enabled });
+  };
+
   return (
     <div className="rounded-[14px] border border-border/55 bg-surface-tertiary/25 px-3.5 py-3">
       <div className="flex items-center justify-between gap-4">
@@ -258,7 +300,7 @@ function JobRow({ job, connectionName, onChanged }: { job: ScheduledJob; connect
           <div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold text-text-primary">{jobLabel(job.type)}</p><Badge variant="muted">{connectionName}</Badge></div>
           <p className="mt-0.5 font-mono text-[11px] text-text-tertiary">next {new Date(job.nextRunAt).toLocaleString()}</p>
         </div>
-        <Switch checked={job.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
+        <Switch checked={job.enabled} onCheckedChange={toggleEnabled} />
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-2">
@@ -268,7 +310,17 @@ function JobRow({ job, connectionName, onChanged }: { job: ScheduledJob; connect
         </div>
         <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => run.mutate()}>{run.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}立即运行</Button>
       </div>
-      <p className="mt-2 text-[11px] text-text-tertiary">最小间隔 {minimum} 秒</p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
+        <span>上次成功：{lastSuccessAt ? new Date(lastSuccessAt).toLocaleString() : "—"}</span>
+        <span>上次失败：{lastFailureAt ? new Date(lastFailureAt).toLocaleString() : "—"}</span>
+        <span>最小间隔 {minimum} 秒</span>
+      </div>
+      {job.type === "profile-reload" && (
+        <div className="mt-2 rounded-[10px] border border-warning/25 bg-warning/[0.045] px-3 py-2 text-[11px] leading-4 text-text-tertiary">
+          <p className="font-medium text-text-secondary">写操作任务：Profile Reload 会向 Surge 发送 POST /v1/profiles/reload，触发引擎重新加载当前配置文件。</p>
+          <p className="mt-0.5">它与「配置快照」（只读抓取 + SHA-256，不修改 Surge 任何状态）不同。启用时请确认设备在线、当前配置可回退。</p>
+        </div>
+      )}
     </div>
   );
 }

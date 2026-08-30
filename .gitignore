@@ -16,3 +16,4 @@ data/
 .tmp-pin-demo/
 .tmp-gh-auth/
 artifacts/
+.cache/

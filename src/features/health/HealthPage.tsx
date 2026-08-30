@@ -11,7 +11,7 @@ import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { healthFromCapability, type HealthStatus } from "@/domain/health";
 import { useCapabilitiesQuery } from "@/features/shared/capability";
-import { coreApi, type HealthAnalyticsRange, type RuntimeTrendPoint } from "@/lib/core-api";
+import { coreApi, type HealthAnalyticsRange, type RuntimeCapability, type RuntimeTrendPoint } from "@/lib/core-api";
 import { cn } from "@/lib/cn";
 
 const meta: Record<HealthStatus, { label: string; variant: "success" | "warning" | "danger" | "muted" }> = {
@@ -89,6 +89,7 @@ export function HealthPage() {
       {!demoMode && connectionId && (
         <RuntimeCard
           points={runtime.data?.points ?? []}
+          capability={runtime.data?.capability}
           range={runtimeRange}
           loading={runtime.isLoading}
           error={runtime.isError ? runtime.error : null}
@@ -194,6 +195,7 @@ function HealthReport({ health }: { health: ReturnType<typeof healthFromCapabili
 
 function RuntimeCard({
   points,
+  capability,
   range,
   loading,
   error,
@@ -201,6 +203,7 @@ function RuntimeCard({
   onRetry,
 }: {
   points: RuntimeTrendPoint[];
+  capability: RuntimeCapability | undefined;
   range: HealthAnalyticsRange;
   loading: boolean;
   error: unknown;
@@ -213,6 +216,13 @@ function RuntimeCard({
     ? memoryPoints.reduce((sum, point) => sum + (point.memoryBytes ?? 0), 0) / memoryPoints.length
     : null;
   const peakMemory = memoryPoints.length > 0 ? Math.max(...memoryPoints.map((point) => point.memoryBytes ?? 0)) : null;
+  // Phase 16 P2: /v1/metrics unsupported or unparseable is a platform gap —
+  // a capability fact, not “no history yet”. Once known, the UI renders the
+  // “不支持 / N/A” state instead of implying the collector never ran.
+  const metricsUnsupported = capability?.status === "unsupported" || capability?.status === "unparseable";
+  const capabilityProbeLine = capability?.probedAt
+    ? `最后探测 ${formatTime(capability.probedAt)} · HTTP ${capability.httpStatus ?? "—"}${capability.retryAt ? ` · 下次能力重试 ${formatTime(capability.retryAt)}` : ""}`
+    : null;
 
   return (
     <Card className="overflow-hidden">
@@ -242,15 +252,23 @@ function RuntimeCard({
           <DataLoading rows={3} />
         ) : error ? (
           <ErrorStateView error={error} api="/api/analytics/runtime" compact onRetry={onRetry} />
+        ) : points.length === 0 && metricsUnsupported ? (
+          <div className="rounded-[14px] border border-dashed border-warning/40 bg-warning/[0.04] px-4 py-6 text-center">
+            <p className="text-sm font-medium text-text-primary">当前设备不支持 /v1/metrics</p>
+            <p className="mx-auto mt-1 max-w-lg text-xs leading-5 text-text-secondary">
+              /v1/metrics 返回 HTTP {capability?.httpStatus ?? "—"} — 这是平台能力差异，不是 Core 或设备故障。Memory、Active Requests 与 Policy Traffic 在当前设备上不可用（N/A）；这不是采集尚未运行。
+            </p>
+            {capabilityProbeLine && <p className="mt-2 text-[11px] text-text-tertiary">{capabilityProbeLine}</p>}
+          </div>
         ) : points.length === 0 ? (
-          <DataEmpty title="暂无 Runtime 历史" description="Metrics Collector 会每 5 分钟生成一条 Memory/Uptime 样本。" compact />
+          <DataEmpty title="暂无 Runtime 历史" description="等待首个 Runtime 采集样本（每 5 分钟）后，这里会显示 Memory/Uptime 趋势。" compact />
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
               <RuntimeMetric label="Engine Uptime" value={latest?.uptimeSeconds === null || !latest ? "N/A" : formatDuration(latest.uptimeSeconds)} detail={latest?.source === "metrics" ? "/v1/metrics" : "traffic.startTime fallback"} />
-              <RuntimeMetric label="Memory" value={latest?.memoryBytes === null || !latest ? "N/A" : formatBytes(latest.memoryBytes)} detail={averageMemory === null ? "当前设备未暴露 Memory" : `平均 ${formatBytes(averageMemory)}`} />
-              <RuntimeMetric label="Active Requests" value={latest?.activeRequests === null || !latest ? "N/A" : String(Math.round(latest.activeRequests))} detail="当前并发请求" />
-              <RuntimeMetric label="DNS Cache" value={latest?.dnsCacheEntries === null || !latest ? "N/A" : String(Math.round(latest.dnsCacheEntries))} detail={latest?.activeBans === null || !latest ? "Unauthorized Ban N/A" : `Unauthorized Ban ${Math.round(latest.activeBans)}`} />
+              <RuntimeMetric label="Memory" value={latest?.memoryBytes === null || !latest ? (metricsUnsupported ? "不支持" : "N/A") : formatBytes(latest.memoryBytes)} detail={metricsUnsupported && capability?.status === "unparseable" ? "/v1/metrics 响应无法识别" : metricsUnsupported ? `/v1/metrics HTTP ${capability?.httpStatus ?? "—"}` : averageMemory === null ? "当前设备未暴露 Memory" : `平均 ${formatBytes(averageMemory)}`} />
+              <RuntimeMetric label="Active Requests" value={latest?.activeRequests === null || !latest ? (metricsUnsupported ? "不支持" : "N/A") : String(Math.round(latest.activeRequests))} detail={metricsUnsupported ? "/v1/metrics 未开放" : "当前并发请求"} />
+              <RuntimeMetric label="DNS Cache" value={latest?.dnsCacheEntries === null || !latest ? (metricsUnsupported ? "不支持" : "N/A") : String(Math.round(latest.dnsCacheEntries))} detail={metricsUnsupported ? "与 Memory 同受 /v1/metrics 能力限制" : latest?.activeBans === null || !latest ? "Unauthorized Ban N/A" : `Unauthorized Ban ${Math.round(latest.activeBans)}`} />
             </div>
 
             {memoryPoints.length > 0 ? (
@@ -266,6 +284,7 @@ function RuntimeCard({
               <span>{points.length} 个样本</span>
               <span>最新：{latest ? new Date(latest.sampledAt).toLocaleString() : "—"}</span>
               <span>数据保留 7 天</span>
+              {metricsUnsupported && capabilityProbeLine && <span>{capabilityProbeLine}</span>}
             </div>
           </div>
         )}
@@ -309,6 +328,10 @@ function MemoryTrend({ points, peakMemory }: { points: RuntimeTrendPoint[]; peak
       </div>
     </div>
   );
+}
+
+function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function formatDuration(seconds: number): string {

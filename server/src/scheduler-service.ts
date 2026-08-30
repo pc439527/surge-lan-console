@@ -139,12 +139,16 @@ export class SchedulerService {
     return this.database.queryAll<JobRow>(`SELECT * FROM scheduled_jobs ORDER BY connection_id, type`).map((row) => this.publicJob(row));
   }
 
-  listRuns(limit = 100): JobRun[] {
+  listRuns(limit = 100, jobId?: string): JobRun[] {
     const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
-    return this.database.queryAll<{
-      id: string; job_id: string; status: "success" | "error" | "skipped"; started_at: string; finished_at: string; duration_ms: number; message: string | null;
-    }>(`SELECT id, job_id, status, started_at, finished_at, duration_ms, message FROM job_runs ORDER BY created_at DESC LIMIT ?`, safeLimit)
-      .map((row) => ({ id: row.id, jobId: row.job_id, status: row.status, startedAt: row.started_at, finishedAt: row.finished_at, durationMs: row.duration_ms, message: row.message }));
+    const rows = jobId
+      ? this.database.queryAll<{
+        id: string; job_id: string; status: "success" | "error" | "skipped"; started_at: string; finished_at: string; duration_ms: number; message: string | null;
+      }>(`SELECT id, job_id, status, started_at, finished_at, duration_ms, message FROM job_runs WHERE job_id = ? ORDER BY created_at DESC LIMIT ?`, jobId, safeLimit)
+      : this.database.queryAll<{
+        id: string; job_id: string; status: "success" | "error" | "skipped"; started_at: string; finished_at: string; duration_ms: number; message: string | null;
+      }>(`SELECT id, job_id, status, started_at, finished_at, duration_ms, message FROM job_runs ORDER BY created_at DESC LIMIT ?`, safeLimit);
+    return rows.map((row) => ({ id: row.id, jobId: row.job_id, status: row.status, startedAt: row.started_at, finishedAt: row.finished_at, durationMs: row.duration_ms, message: row.message }));
   }
 
   updateJob(id: string, input: { enabled?: boolean; intervalSeconds?: number }): ScheduledJob {
@@ -261,6 +265,20 @@ export class SchedulerService {
     }
     if (result.statusCode < 200 || result.statusCode >= 300) throw new CoreError("surge_health_failed", 502, `Surge 返回 HTTP ${result.statusCode}。`);
     this.events.publish({ type: "device-recovery", fingerprint: `device:${connectionId}`, title: "Surge 设备恢复", body: `${credentials.connection.name} 已恢复连接。`, severity: "info", recovery: true, connectionId });
+    // Phase 16 P0: authentication is a stateful condition too. A successful
+    // heartbeat clears the surge-authentication-error Active state (reusing
+    // the same event type with the recovery flag so existing channel rules
+    // work unchanged). The Notification Engine drops it silently unless the
+    // auth condition was actually Active.
+    this.events.publish({
+      type: "surge-authentication-error",
+      fingerprint: `auth:${connectionId}`,
+      title: "Surge API 认证恢复",
+      body: `${credentials.connection.name} 的 API Key 已通过认证。`,
+      severity: "info",
+      recovery: true,
+      connectionId,
+    });
   }
 
   private async runDnsHealth(job: JobRow, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<void> {
@@ -392,6 +410,62 @@ export class SchedulerService {
     }
   }
 
+  /**
+   * Persist the /v1/metrics capability probe result under the regular
+   * collector_samples chain (kind = "runtime-capability", retention:
+   * healthRawDays). The UI shows "不支持/N/A" from this record instead of
+   * "暂无历史数据", and Diagnostics can render the last probe time, HTTP
+   * status and the next capability retry time.
+   */
+  private storeRuntimeCapability(
+    connectionId: string,
+    status: "supported" | "unsupported" | "unparseable",
+    httpStatus: number | null,
+    probedAtMs: number,
+    retryAtMs: number | null,
+  ): void {
+    this.storeSample(
+      connectionId,
+      "runtime-capability",
+      Buffer.from(JSON.stringify({
+        endpoint: "/v1/metrics",
+        status,
+        httpStatus,
+        probedAt: new Date(probedAtMs).toISOString(),
+        retryAt: retryAtMs === null ? null : new Date(retryAtMs).toISOString(),
+      })),
+      probedAtMs,
+    );
+  }
+
+  /**
+   * When to probe /v1/metrics next. The in-memory 6h retry cache is the fast
+   * path; after a Core restart the cache is empty, so it is re-seeded ONCE
+   * from the persisted runtime-capability sample. A known-unsupported endpoint
+   * must not be re-probed immediately after a restart (Phase 16 P2 review).
+   */
+  private runtimeMetricsUnsupportedUntil(connectionId: string, nowMs: number): number {
+    const cached = this.runtimeUnsupportedUntil.get(connectionId);
+    if (cached !== undefined) return cached;
+    const row = this.database.queryOne<{ value_json: string }>(
+      "SELECT value_json FROM collector_samples WHERE connection_id = ? AND kind = 'runtime-capability' ORDER BY sampled_at DESC LIMIT 1",
+      connectionId,
+    );
+    if (!row) return 0;
+    try {
+      const parsed = JSON.parse(row.value_json) as { status?: unknown; retryAt?: unknown };
+      if (parsed?.status !== "unsupported" && parsed?.status !== "unparseable") return 0;
+      const retryAt = typeof parsed.retryAt === "string" ? new Date(parsed.retryAt).getTime() : Number.NaN;
+      if (Number.isFinite(retryAt) && retryAt > nowMs) {
+        this.runtimeUnsupportedUntil.set(connectionId, retryAt);
+        return retryAt;
+      }
+    } catch {
+      // Corrupt row — fall through and probe normally.
+    }
+    return 0;
+  }
+
   private async collectMetrics(connectionId: string, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<void> {
     const result = await this.surge.request(credentials, "GET", "/v1/traffic");
     if (result.statusCode < 200 || result.statusCode >= 300) throw new CoreError("collector_http_error", 502, `metrics Collector 返回 HTTP ${result.statusCode}。`);
@@ -419,7 +493,7 @@ export class SchedulerService {
     let dnsCacheEntries: number | null = null;
     let activeBans: number | null = null;
 
-    const unsupportedUntil = this.runtimeUnsupportedUntil.get(connectionId) ?? 0;
+    const unsupportedUntil = this.runtimeMetricsUnsupportedUntil(connectionId, sampledAt);
     if (sampledAt >= unsupportedUntil) {
       try {
         const result = await this.surge.request(credentials, "GET", "/v1/metrics", null, { accept: "text/plain" }, 5_000);
@@ -442,11 +516,17 @@ export class SchedulerService {
             dnsCacheEntries = parsed.dnsCacheEntries;
             activeBans = parsed.activeBans;
             this.runtimeUnsupportedUntil.delete(connectionId);
+            this.storeRuntimeCapability(connectionId, "supported", result.statusCode, sampledAt, null);
           } catch {
             this.runtimeUnsupportedUntil.set(connectionId, sampledAt + RUNTIME_UNSUPPORTED_RETRY_MS);
+            this.storeRuntimeCapability(connectionId, "unparseable", result.statusCode, sampledAt, sampledAt + RUNTIME_UNSUPPORTED_RETRY_MS);
           }
         } else if ([404, 405, 501].includes(result.statusCode)) {
+          // Phase 16 P2: platform gap. Keep the 6h in-memory retry cache AND
+          // persist the probe so the UI can tell "unsupported" apart from
+          // "collector not running yet" without re-probing every minute.
           this.runtimeUnsupportedUntil.set(connectionId, sampledAt + RUNTIME_UNSUPPORTED_RETRY_MS);
+          this.storeRuntimeCapability(connectionId, "unsupported", result.statusCode, sampledAt, sampledAt + RUNTIME_UNSUPPORTED_RETRY_MS);
         }
       } catch {
         // Runtime metrics are optional. The primary traffic collector must keep succeeding.

@@ -7,7 +7,9 @@ import { RuntimeVault } from "../dist/runtime-vault.js";
 import { SchedulerService } from "../dist/scheduler-service.js";
 import { HealthAnalyticsService } from "../dist/health-analytics.js";
 import {
+  benchmarkTestDateMs,
   collectNodeQuality,
+  mergePolicyQuality,
   parseBenchmarkResultsPayload,
   parseGroupTestPayload,
   parseNodeQualitySnapshot,
@@ -421,4 +423,114 @@ test("parser units: group test payloads, benchmark payloads and snapshot identit
   }));
   assert.equal(snapshot?.nodes[0]?.key, "line:h-x");
   assert.equal(snapshot?.degraded, true);
+});
+
+// ── Phase 16 P1: stale benchmark score / current-round semantics ───────────
+// Same RAW fixture drives the web merge test (benchmark-service.test.ts) and
+// this Core merge — both sides must output the SAME verdict per case.
+
+const P1_NOW_MS = Date.UTC(2026, 8, 1, 0, 0, 0);
+const P1_NOW_SEC = Math.floor(P1_NOW_MS / 1000);
+const P1_STALE_SEC = P1_NOW_SEC - 2 * 3600;
+// This round's active tests started 10s before the benchmark read.
+const P1_ROUND_START_MS = P1_NOW_MS - 10_000;
+// A manual test just 5 minutes BEFORE this round began: fresh-looking under a
+// relative window, but NOT owned by this round (the review's regression case).
+const P1_BEFORE_ROUND_SEC = Math.floor((P1_ROUND_START_MS - 5 * 60_000) / 1000);
+
+const POLICY_HK = { name: "HK-01", typeDescription: "ss", isGroup: false, lineHash: "h-hk" };
+const P1_FIXTURE = {
+  postAvailable: { ok: true, latencyMs: null },
+  postUnavailable: { ok: false, latencyMs: null },
+  noPost: undefined,
+  benchmarkFresh: { scoreMs: 40, hasError: false, lastTestDateMs: P1_NOW_SEC * 1000 },
+  benchmarkBeforeRound: { scoreMs: 40, hasError: false, lastTestDateMs: P1_BEFORE_ROUND_SEC * 1000 },
+  benchmarkStale: { scoreMs: 40, hasError: false, lastTestDateMs: P1_STALE_SEC * 1000 },
+  benchmarkNoDate: { scoreMs: 40, hasError: false, lastTestDateMs: null },
+  benchmarkError: { scoreMs: 40, hasError: true, lastTestDateMs: P1_NOW_SEC * 1000 },
+};
+
+function p1Merge(postEntry, benchmarkEntry) {
+  return mergePolicyQuality(POLICY_HK, postEntry, benchmarkEntry === undefined ? null : { "h-hk": benchmarkEntry }, P1_ROUND_START_MS, P1_NOW_MS);
+}
+
+test("P1: historical positive score + this round unavailable → unreachable", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.postUnavailable, P1_FIXTURE.benchmarkStale), { reachable: false, latencyMs: null });
+  assert.deepEqual(p1Merge(P1_FIXTURE.postUnavailable, P1_FIXTURE.benchmarkNoDate), { reachable: false, latencyMs: null });
+  assert.deepEqual(p1Merge(P1_FIXTURE.noPost, P1_FIXTURE.benchmarkStale), { reachable: false, latencyMs: null });
+});
+
+test("P1 review: manual test minutes before this round cannot be this round's evidence", () => {
+  // lastTestDate 5 min BEFORE roundStartedAt — fresh under any relative window,
+  // yet NOT produced by this round's POSTs. Must not imply reachability.
+  assert.deepEqual(p1Merge(P1_FIXTURE.noPost, P1_FIXTURE.benchmarkBeforeRound), { reachable: false, latencyMs: null });
+  assert.deepEqual(p1Merge(P1_FIXTURE.postUnavailable, P1_FIXTURE.benchmarkBeforeRound), { reachable: false, latencyMs: null });
+});
+
+test("P1: this round available + positive score → reachable with latency", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.postAvailable, P1_FIXTURE.benchmarkFresh), { reachable: true, latencyMs: 40 });
+});
+
+test("P1: this round available + no score → reachable but latency N/A", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.postAvailable, undefined), { reachable: true, latencyMs: null });
+  assert.deepEqual(p1Merge(P1_FIXTURE.postAvailable, { scoreMs: null, hasError: false, lastTestDateMs: null }), { reachable: true, latencyMs: null });
+});
+
+test("P1: this round unavailable + error message → unreachable", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.postUnavailable, P1_FIXTURE.benchmarkError), { reachable: false, latencyMs: null });
+  assert.deepEqual(p1Merge(P1_FIXTURE.noPost, P1_FIXTURE.benchmarkError), { reachable: false, latencyMs: null });
+});
+
+test("P1: this round available + benchmark error → reachable but latency N/A", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.postAvailable, P1_FIXTURE.benchmarkError), { reachable: true, latencyMs: null });
+});
+
+test("P1: lastTestDate currency — fresh score proves reachability, stale does not (POST without availability)", () => {
+  assert.deepEqual(p1Merge(P1_FIXTURE.noPost, P1_FIXTURE.benchmarkFresh), { reachable: true, latencyMs: 40 });
+  assert.deepEqual(p1Merge(P1_FIXTURE.noPost, P1_FIXTURE.benchmarkStale), { reachable: false, latencyMs: null });
+});
+
+test("P1: post per-policy latency always wins over any benchmark score", () => {
+  const freshWithPostLatency = { ok: true, latencyMs: 12 };
+  assert.deepEqual(p1Merge(freshWithPostLatency, P1_FIXTURE.benchmarkFresh), { reachable: true, latencyMs: 12 });
+});
+
+test("P1: raw benchmark_results fixture parses lastTestDate (seconds and ms) with web parity", () => {
+  const raw = parseBenchmarkResultsPayload(JSON.stringify({
+    "h-now": { lastTestScoreInMS: 40, lastTestErrorMessage: null, lastTestDate: P1_NOW_SEC },
+    "h-ms": { lastTestScoreInMS: 41, lastTestErrorMessage: null, lastTestDate: P1_NOW_MS },
+    "h-none": { lastTestScoreInMS: 42, lastTestErrorMessage: null },
+  }));
+  assert.equal(raw?.["h-now"]?.scoreMs, 40);
+  assert.equal(raw?.["h-now"]?.lastTestDateMs, P1_NOW_MS);
+  assert.equal(raw?.["h-ms"]?.lastTestDateMs, P1_NOW_MS);
+  assert.equal(raw?.["h-none"]?.lastTestDateMs, null);
+  assert.equal(benchmarkTestDateMs(P1_NOW_SEC), P1_NOW_MS);
+  assert.equal(benchmarkTestDateMs(P1_NOW_MS), P1_NOW_MS);
+  assert.equal(benchmarkTestDateMs("0"), null);
+  assert.equal(benchmarkTestDateMs(undefined), null);
+});
+
+test("P1: pipeline regression — this round unreachable despite old positive benchmark score", async () => {
+  // /v1/policies/benchmark_results holds a STALE positive score for h-hk
+  // (lastTestDate 2h old), while this round's POST declares nothing available.
+  // The snapshot must record the node as unreachable.
+  const connection = { id: "conn-x", name: "Apple TV", protocol: "http", host: "192.168.50.10", port: 6171, platform: "tvos", hasApiKey: true, createdAt: "", updatedAt: "" };
+  const transport = new FakeTransport([
+    ["GET", "/v1/policy_groups", {
+      Proxy: [{ name: "HK-01", typeDescription: "ss", isGroup: false, lineHash: "h-hk" }],
+    }],
+    ["POST", "/v1/policy_groups/test", () => ({ available: [] })],
+    ["GET", "/v1/policies/benchmark_results", { "h-hk": { lastTestScoreInMS: 40, lastTestErrorMessage: null, lastTestDate: P1_STALE_SEC, testing: 0 } }],
+  ]);
+  const result = await collectNodeQuality(transport, makeCredentials(connection));
+  try {
+    assert.equal(result.snapshot.nodes.length, 1);
+    assert.equal(result.snapshot.nodes[0]?.name, "HK-01");
+    assert.equal(result.snapshot.nodes[0]?.reachable, false, "stale benchmark score must not override this round's unavailable POST");
+    assert.equal(result.snapshot.nodes[0]?.latencyMs, null);
+    assert.equal(result.reachableCount, 0);
+  } finally {
+    // nothing to close for the pure transport run
+  }
 });

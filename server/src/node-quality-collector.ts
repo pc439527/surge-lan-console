@@ -74,6 +74,8 @@ interface GroupTestEntry {
 interface BenchmarkEntry {
   scoreMs: number | null;
   hasError: boolean;
+  /** lastTestDate normalized to epoch ms (null when absent/unknown). */
+  lastTestDateMs: number | null;
 }
 
 function median(values: number[]): number | null {
@@ -204,9 +206,50 @@ export function parseBenchmarkResultsPayload(body: Buffer | string): Record<stri
     out[lineHash] = {
       scoreMs,
       hasError: typeof errorText === "string" && errorText.trim().length > 0,
+      lastTestDateMs: benchmarkTestDateMs(entry.lastTestDate),
     };
   }
   return out;
+}
+
+/**
+ * Normalize a Surge benchmark lastTestDate (epoch seconds OR epoch ms) to
+ * epoch ms. Shared semantics with the web merge — both sides must agree on
+ * when a score belongs to the current test window.
+ */
+export function benchmarkTestDateMs(value: unknown): number | null {
+  let parsed: number | null = null;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) parsed = value;
+  else if (typeof value === "string" && value.trim()) {
+    const candidate = Number(value);
+    if (Number.isFinite(candidate) && candidate > 0) parsed = candidate;
+  }
+  if (parsed === null) return null;
+  return parsed < 1_000_000_000_000 ? parsed * 1000 : parsed;
+}
+
+/**
+ * Benchmark "本轮归属" proof (Phase 16 P1, review round).
+ * A relative 15-minute window cannot prove ownership: a manual test 5 minutes
+ * BEFORE this round leaves a fresh-looking score that this round's POST did
+ * not produce. Instead the score must be anchored to the moment THIS round
+ * started its active POSTs: lastTestDate must be >= roundStartedAt (with a
+ * small clock tolerance) and not beyond now + tolerance (device clock skew).
+ * benchmark_results is a LAST-result store — without this anchor a historical
+ * score would keep overriding nodes this round did not reach.
+ */
+export const BENCHMARK_CLOCK_TOLERANCE_MS = 2 * 60_000;
+
+function benchmarkOwnedByRound(
+  benchmark: BenchmarkEntry | undefined,
+  roundStartedAtMs: number,
+  nowMs: number,
+): boolean {
+  const dateMs = benchmark?.lastTestDateMs;
+  if (dateMs === null || dateMs === undefined) return false;
+  if (!Number.isFinite(dateMs)) return false;
+  return dateMs >= roundStartedAtMs - BENCHMARK_CLOCK_TOLERANCE_MS
+    && dateMs <= nowMs + BENCHMARK_CLOCK_TOLERANCE_MS;
 }
 
 /** Stable identity of a real node across policy groups — mirrors the web dedupe. */
@@ -216,28 +259,46 @@ function nodeKey(policy: PolicyMeta): string {
 }
 
 /**
- * Per-policy merge — semantic twin of mergePolicyBenchmark on the web:
- *   1. POST latency wins when the POST carried receive/latency.
- *   2. Otherwise lineHash → benchmark_results.lastTestScoreInMS (an error
- *      message on the benchmark entry only keeps the score when the POST
- *      itself declared the policy reachable).
- *   3. POST-declared reachable, no latency anywhere → reachable, no number.
- *   4. Otherwise → unreachable.
+ * Per-policy merge — semantic twin of mergePolicyBenchmark on the web.
+ * Phase 16 P1 (+ review round): a historical benchmark_results score must
+ * never fake the CURRENT round's reachability:
+ *   1. POST per-policy latency wins when the POST carried receive/latency.
+ *   2. POST explicitly declared the node reachable THIS round → adopt the
+ *      benchmark score only when the benchmark entry is error-free; with an
+ *      error message (a failed older test) the node stays reachable but
+ *      reports latency N/A.
+ *   3. POST did NOT declare the node reachable → the benchmark score may only
+ *      imply reachability when lastTestDate is PROVABLY OWNED BY THIS ROUND
+ *      (>= roundStartedAt with clock tolerance, <= now + tolerance) AND the
+ *      entry is error-free. A manual test minutes before this collection must
+ *      not count as this round's evidence.
+ *   4. POST-declared reachable without any score → reachable, latency N/A.
+ *   5. Otherwise → unreachable.
  */
-function mergePolicyQuality(
+export function mergePolicyQuality(
   policy: PolicyMeta,
   postEntry: GroupTestEntry | undefined,
   benchmarks: Record<string, BenchmarkEntry> | null,
+  roundStartedAtMs: number,
+  nowMs = roundStartedAtMs,
 ): { reachable: boolean; latencyMs: number | null } {
   const declaredReachable = postEntry?.ok === true;
   const postLatency = postEntry?.latencyMs ?? null;
   if (postLatency !== null) return { reachable: true, latencyMs: postLatency };
+
   const benchmark = policy.lineHash ? benchmarks?.[policy.lineHash] : undefined;
   const score = benchmark?.scoreMs;
-  if (typeof score === "number" && Number.isFinite(score) && score > 0 && (benchmark?.hasError !== true || declaredReachable)) {
+  const scorePositive = typeof score === "number" && Number.isFinite(score) && score > 0;
+  const hasError = benchmark?.hasError === true;
+
+  if (declaredReachable) {
+    if (scorePositive && !hasError) return { reachable: true, latencyMs: Math.round(score) };
+    return { reachable: true, latencyMs: null };
+  }
+
+  if (scorePositive && !hasError && benchmarkOwnedByRound(benchmark, roundStartedAtMs, nowMs)) {
     return { reachable: true, latencyMs: Math.round(score) };
   }
-  if (declaredReachable) return { reachable: true, latencyMs: null };
   return { reachable: false, latencyMs: null };
 }
 
@@ -260,6 +321,11 @@ export async function collectNodeQuality(
   const policyCount = groups.reduce((count, group) => count + group.policies.filter((p) => !p.isGroup).length, 0);
 
   // 2) POST /v1/policy_groups/test — sequential, one by one.
+  //     Anchor the round BEFORE the first POST: a benchmark score belongs to
+  //     this round only when its lastTestDate is >= this instant (with a small
+  //     clock tolerance). Manual tests run minutes before collection must not
+  //     be mistaken for this round's evidence.
+  const roundStartedAt = Date.now();
   const postByGroup = new Map<string, Record<string, GroupTestEntry>>();
   for (const group of groups) {
     const requestBody = Buffer.from(JSON.stringify({ group_name: group.name }));
@@ -298,7 +364,7 @@ export async function collectNodeQuality(
     const post = postByGroup.get(group.name) ?? {};
     for (const policy of group.policies) {
       if (policy.isGroup) continue; // nested policy groups are not real transport nodes
-      const quality = mergePolicyQuality(policy, post[policy.name], benchmarks);
+      const quality = mergePolicyQuality(policy, post[policy.name], benchmarks, roundStartedAt);
       const key = nodeKey(policy);
       const bucket = buckets.get(key) ?? { name: policy.name, groups: [], reachable: false, latencies: [] };
       bucket.groups.push(group.name);

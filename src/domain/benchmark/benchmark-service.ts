@@ -56,18 +56,26 @@ function latencyMsOf(entry: PolicyTestEntry | undefined): number | null {
 }
 
 /**
- * Pure per-policy merge (exported for unit tests):
+ * Pure per-policy merge (exported for unit tests) — Phase 16 P1, semantic
+ * twin of the Core collector mergePolicyQuality. benchmark_results is a
+ * LAST-result store: a historical score must never fake the current round's
+ * reachability.
  *   1. POST latency wins when the POST response carried receive/latency.
- *   2. Otherwise align lineHash → benchmark_results.lastTestScoreInMS
- *      (an error message on the benchmark entry only keeps the score when the
- *      POST itself declared the policy reachable).
- *   3. POST-declared reachable, no latency anywhere → reachable, no number.
- *   4. Otherwise → unreachable (Timeout).
+ *   2. POST declared the policy reachable THIS round → adopt the benchmark
+ *      score only when the entry is error-free; with an error message the
+ *      policy stays reachable but reports latency null (N/A).
+ *   3. POST did NOT declare reachability → the benchmark score may only imply
+ *      reachability when lastTestDate is provably inside the current test
+ *      window AND the entry is error-free.
+ *   4. POST-declared reachable without any score → reachable, latency null.
+ *   5. Otherwise → unreachable (Timeout).
  */
 export function mergePolicyBenchmark(
   policy: Pick<Policy, "name" | "lineHash">,
   postEntry: PolicyTestEntry | undefined,
   benchmarks: PolicyBenchmarkResults | undefined,
+  roundStartedAtMs = Date.now(),
+  nowMs = roundStartedAtMs,
 ): PolicyTestEntry {
   const declaredReachable = postEntry?.ok === true;
   const postLatency = latencyMsOf(postEntry);
@@ -76,14 +84,47 @@ export function mergePolicyBenchmark(
   }
   const benchmark = policy.lineHash ? benchmarks?.[policy.lineHash] : undefined;
   const score = benchmark?.lastTestScoreInMS;
-  const noError = benchmark?.lastTestErrorMessage == null;
-  if (typeof score === "number" && Number.isFinite(score) && score > 0 && (noError || declaredReachable)) {
-    return { ok: true, latency: Math.round(score) };
-  }
+  const scorePositive = typeof score === "number" && Number.isFinite(score) && score > 0;
+  const noError = benchmark?.lastTestErrorMessage == null || (typeof benchmark?.lastTestErrorMessage === "string" && benchmark.lastTestErrorMessage.trim() === "");
   if (declaredReachable) {
+    if (scorePositive && noError) return { ok: true, latency: Math.round(score) };
     return { ok: true, latency: null };
   }
+  if (scorePositive && noError && benchmarkOwnedByRound(benchmark?.lastTestDate, roundStartedAtMs, nowMs)) {
+    return { ok: true, latency: Math.round(score) };
+  }
   return { ok: false, latency: "Timeout" };
+}
+
+/**
+ * Normalize a Surge benchmark lastTestDate (epoch seconds OR epoch ms) to
+ * epoch ms — identical semantics to the Core collector, so the manual web
+ * benchmark and the background Analytics reach the same conclusion for the
+ * same raw fixture.
+ */
+export function benchmarkTestDateMs(value: number | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  return value < 1_000_000_000_000 ? value * 1000 : value;
+}
+
+/** Clock skew tolerance for the round-ownership anchor (Core twin). */
+export const BENCHMARK_CLOCK_TOLERANCE_MS = 2 * 60_000;
+
+/**
+ * Phase 16 P1 review: a relative freshness window cannot prove ownership —
+ * a manual test minutes BEFORE this round would still look fresh. The score
+ * is anchored to THIS round's start: lastTestDate must be >= roundStartedAt
+ * (minus clock tolerance) and not beyond now + tolerance.
+ */
+function benchmarkOwnedByRound(
+  lastTestDate: number | undefined,
+  roundStartedAtMs: number,
+  nowMs: number,
+): boolean {
+  const dateMs = benchmarkTestDateMs(lastTestDate);
+  if (dateMs === null) return false;
+  return dateMs >= roundStartedAtMs - BENCHMARK_CLOCK_TOLERANCE_MS
+    && dateMs <= nowMs + BENCHMARK_CLOCK_TOLERANCE_MS;
 }
 
 /**
@@ -98,6 +139,8 @@ export async function benchmarkPolicyGroups(
   signal?: AbortSignal,
 ): Promise<PolicyGroupTestResults> {
   // 1) POST every group sequentially so Surge is not flooded by concurrent benchmarks.
+  //    Anchor the round BEFORE the first POST (see benchmarkOwnedByRound).
+  const roundStartedAt = Date.now();
   const postResults = new Map<string, Record<string, PolicyTestEntry>>();
   for (const group of groups) {
     const result = await client.testPolicyGroup(group.name, signal);
@@ -119,7 +162,7 @@ export async function benchmarkPolicyGroups(
     const post = postResults.get(group.name) ?? {};
     const entries: Record<string, PolicyTestEntry> = {};
     for (const policy of group.policies) {
-      entries[policy.name] = mergePolicyBenchmark(policy, post[policy.name], benchmarks);
+      entries[policy.name] = mergePolicyBenchmark(policy, post[policy.name], benchmarks, roundStartedAt);
     }
     results[group.name] = entries;
   }

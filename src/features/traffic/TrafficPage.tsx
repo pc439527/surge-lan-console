@@ -290,7 +290,11 @@ export function TrafficPage() {
               ) : policyHistory.isError ? (
                 <ErrorStateView error={policyHistory.error} api="/api/analytics/policy-traffic" compact onRetry={() => policyHistory.refetch()} />
               ) : (policyHistory.data?.policies.length ?? 0) === 0 ? (
-                <DataEmpty title="暂无 Policy Traffic" description="需要支持 /v1/metrics 的 Surge 版本，并至少形成两个 5 分钟 counter 样本后才能计算增量。" compact />
+                policyHistory.data?.capability.status === "unsupported" || policyHistory.data?.capability.status === "unparseable" ? (
+                  <DataEmpty title="Policy Traffic 不支持" description={`当前设备 /v1/metrics 返回 HTTP ${policyHistory.data.capability.httpStatus ?? "—"} — Policy Traffic 在所连接 Surge 上不可用（N/A），这不是采集未运行。`} compact />
+                ) : (
+                  <DataEmpty title="暂无 Policy Traffic" description="需要支持 /v1/metrics 的 Surge 版本，并至少形成两个 5 分钟 counter 样本后才能计算增量。" compact />
+                )
               ) : (
                 <PolicyTrafficTable policies={policyHistory.data?.policies ?? []} />
               )}

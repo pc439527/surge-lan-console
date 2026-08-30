@@ -229,7 +229,12 @@ export function createCoreApp(options: CoreAppOptions) {
       if (method === "PATCH" && jobMatch) { requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 200, scheduler.updateJob(decodedPathSegment(jobMatch[1] ?? ""), { ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}), ...(typeof body.intervalSeconds === "number" ? { intervalSeconds: body.intervalSeconds } : {}) })); return; }
       const jobRunMatch = pathname.match(/^\/api\/automation\/jobs\/([^/]+)\/run$/);
       if (method === "POST" && jobRunMatch) { requireSession(sessions, sessionToken); sendJson(response, 200, await scheduler.runNow(decodedPathSegment(jobRunMatch[1] ?? ""))); return; }
-      if (method === "GET" && pathname === "/api/automation/runs") { requireSession(sessions, sessionToken); sendJson(response, 200, scheduler.listRuns(Number(url.searchParams.get("limit")) || 100)); return; }
+      if (method === "GET" && pathname === "/api/automation/runs") {
+        requireSession(sessions, sessionToken);
+        const jobId = url.searchParams.get("jobId")?.trim() || undefined;
+        sendJson(response, 200, scheduler.listRuns(Number(url.searchParams.get("limit")) || 100, jobId));
+        return;
+      }
 
       if (method === "GET" && pathname === "/api/settings/retention") { requireSession(sessions, sessionToken); sendJson(response, 200, retention.getSettings()); return; }
       if (method === "PATCH" && pathname === "/api/settings/retention") {
@@ -317,7 +322,7 @@ export function createCoreApp(options: CoreAppOptions) {
         if (!connectionId) throw new CoreError("connection_required", 400, "Policy Traffic Analytics 需要 connectionId。");
         connections.get(connectionId);
         const range = trafficRange(url.searchParams.get("range"));
-        sendJson(response, 200, { connectionId, range, policies: policyTrafficAnalytics.query(connectionId, range) });
+        sendJson(response, 200, { connectionId, range, policies: policyTrafficAnalytics.query(connectionId, range), capability: runtimeAnalytics.queryCapability(connectionId) });
         return;
       }
       if (method === "GET" && pathname === "/api/analytics/dns") {
@@ -361,7 +366,7 @@ export function createCoreApp(options: CoreAppOptions) {
         if (!connectionId) throw new CoreError("connection_required", 400, "Runtime Analytics 需要 connectionId。");
         connections.get(connectionId);
         const range = healthRange(url.searchParams.get("range"));
-        sendJson(response, 200, { connectionId, range, points: runtimeAnalytics.query(connectionId, range) });
+        sendJson(response, 200, { connectionId, range, points: runtimeAnalytics.query(connectionId, range), capability: runtimeAnalytics.queryCapability(connectionId) });
         return;
       }
 

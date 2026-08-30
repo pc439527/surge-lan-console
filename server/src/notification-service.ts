@@ -20,6 +20,34 @@ const EVENT_TYPES: ConsoleEventType[] = [
   "engine-restart", "unauthorized-ban", "daily-digest",
 ];
 
+/**
+ * Phase 16 P0: event taxonomy for the Notification state machine.
+ *
+ * Stateful conditions (device offline, DNS, policy node, scheduled job, auth)
+ * pair with a recovery event and are modeled by the per-channel+fingerprint
+ * Active state: the FIRST failure sends exactly one notification, repeats
+ * while still Active are suppressed (cooldown expiry must NOT act as an
+ * implicit repeat reminder), and only a transition back to normal sends one
+ * Recovery. A new failure after Recovery is a new condition and may notify.
+ *
+ * Stateless occurrences (digest, warnings/errors, reload results, restart...)
+ * have no persistent condition. They never touch the Active state and are
+ * throttled by rule cooldown + quiet hours only, so they can still repeat
+ * under reasonable rules. Any future explicit repeat/reminder must be a
+ * deliberate design, never cooldown-based re-sends.
+ */
+const STATELESS_EVENT_TYPES = new Set<ConsoleEventType>([
+  "event-warning",
+  "event-error",
+  "profile-reload-success",
+  "profile-reload-failure",
+  "engine-restart",
+  "unauthorized-ban",
+  "daily-digest",
+]);
+
+
+
 interface ChannelRow {
   id: string;
   provider: "bark";
@@ -249,12 +277,24 @@ export class NotificationService {
       SELECT active, last_sent_at FROM event_states WHERE channel_id = ? AND fingerprint = ?
     `, channel.id, event.fingerprint);
 
-    // Recovery is meaningful only when the corresponding active condition was
-    // actually delivered. A condition suppressed entirely by Quiet Hours must
-    // never produce a standalone "recovered" notification later.
-    if (event.recovery && !state?.active) return;
+    const stateful = !STATELESS_EVENT_TYPES.has(event.type);
 
-    if (!event.recovery && state?.active && state.last_sent_at) {
+    if (stateful) {
+      // Recovery is meaningful only when the corresponding active condition was
+      // actually delivered. A condition suppressed entirely by Quiet Hours — or
+      // whose Bark delivery failed — must never produce a standalone Recovery.
+      if (event.recovery && !state?.active) return;
+
+      // Phase 16 P0: a repeated failure while the condition is still Active is
+      // suppressed unconditionally. Cooldown expiry must NOT resurrect the
+      // notification — otherwise every Node Quality cycle re-alerts every node
+      // that stayed unreachable (AGENTS.md: "不得每次 polling failure 都推送").
+      // The next notification for this fingerprint requires a Recovery first.
+      if (!event.recovery && state?.active) return;
+    } else if (state?.last_sent_at) {
+      // Stateless occurrences (digest, event warnings/errors, reload results,
+      // restart...) are not gated by the Active model. Cooldown is the explicit
+      // throttle that keeps them repeatable without spamming.
       const elapsed = Date.now() - new Date(state.last_sent_at).getTime();
       if (elapsed < rule.cooldown_seconds * 1000) {
         this.recordHistory(channel.id, event.type, event.fingerprint, event.title, event.body, "suppressed", "cooldown");
@@ -292,7 +332,13 @@ export class NotificationService {
       const endpoint = this.vault.read(channel.secret_id, "bark-endpoint", key);
       await this.sendBark(endpoint, event.title, event.body);
       const sentAt = new Date().toISOString();
-      this.setEventState(channel.id, event.fingerprint, !event.recovery, sentAt);
+      // Provider delivery SUCCEEDED → reflect the event on the Active model:
+      //  - stateful failure → Active (one notification per condition)
+      //  - stateful recovery → cleared (so a later failure may notify again)
+      //  - stateless occurrence → cooldown stamp only, Active never touched.
+      // A failed delivery (catch below) never writes event_states, so Bark
+      // errors can not establish an Active condition nobody received.
+      this.setEventState(channel.id, event.fingerprint, stateful ? !event.recovery : false, sentAt);
       this.recordHistory(channel.id, event.type, event.fingerprint, event.title, event.body, "sent", null);
     } catch (error) {
       const message = error instanceof CoreError ? error.message : "Bark 推送失败";

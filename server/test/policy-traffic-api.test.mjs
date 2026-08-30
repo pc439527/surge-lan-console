@@ -37,7 +37,13 @@ test("policy traffic analytics requires session and accepts 30d range", async ()
 
     const response = await fetch(`${core.baseUrl}/api/analytics/policy-traffic?connectionId=${encodeURIComponent(connection.id)}&range=30d`, { headers: { cookie: session } });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { connectionId: connection.id, range: "30d", policies: [] });
+    const payload = await response.json();
+    assert.deepEqual(payload.connectionId, connection.id);
+    assert.equal(payload.range, "30d");
+    assert.deepEqual(payload.policies, []);
+    // Phase 16 P2: the /v1/metrics capability rides this response so the page
+    // can render "不支持 / N/A" instead of "暂无 Policy Traffic".
+    assert.deepEqual(payload.capability, { endpoint: "/v1/metrics", status: "unknown", httpStatus: null, probedAt: null, retryAt: null });
   } finally {
     await core.close();
   }

@@ -44,7 +44,7 @@ export function NotificationsPage() {
           <Card><CardHeader><CardTitle>通知渠道</CardTitle></CardHeader><CardContent className="space-y-3">
             {channels.isLoading ? <p className="text-sm text-text-secondary">加载中…</p> : channels.data?.length ? channels.data.map((channel) => <ChannelCard key={channel.id} channel={channel} onChanged={refresh} />) : <p className="py-5 text-center text-sm text-text-secondary">尚未配置 Bark 渠道。</p>}
           </CardContent></Card>
-          <Card><CardHeader><CardTitle>行为说明</CardTitle></CardHeader><CardContent className="space-y-2 text-xs leading-5 text-text-tertiary"><p>同一 Fingerprint 在 Cooldown 内不会重复刷屏。</p><p>Recovery 只有对应异常曾处于 Active 状态时才会发送。</p><p>Quiet Hours 内事件写入历史但不推送。</p></CardContent></Card>
+          <Card><CardHeader><CardTitle>行为说明</CardTitle></CardHeader><CardContent className="space-y-2 text-xs leading-5 text-text-tertiary"><p>同一 Fingerprint 首次进入故障时只推送一次；持续故障期间即使 Cooldown 到期也不会重复刷屏。</p><p>只有状态从故障恢复为正常时才推送一次 Recovery；Recovery 后再次故障会重新推送。</p><p>Quiet Hours 内首次故障不会建立已通知状态，也不会产生孤立的恢复通知。</p><p>Bark 推送失败不会把该故障记为已通知，后续不会被误发恢复。</p><p>无状态事件（Daily Digest、事件告警、Profile Reload 结果等）按 Cooldown 限流，可正常重复。</p></CardContent></Card>
         </div>
 
         <div className="space-y-5">

@@ -67,11 +67,13 @@ test("runtime analytics API requires session and validates range", async () => {
       { headers: { cookie } },
     );
     assert.equal(runtime.status, 200);
-    assert.deepEqual(await runtime.json(), {
-      connectionId: connection.id,
-      range: "24h",
-      points: [],
-    });
+    const payload = await runtime.json();
+    assert.deepEqual(payload.connectionId, connection.id);
+    assert.equal(payload.range, "24h");
+    assert.deepEqual(payload.points, []);
+    // Phase 16 P2: /v1/metrics capability rides the same analytics response so
+    // the UI can tell \"unsupported\" from \"collector not running yet\".
+    assert.deepEqual(payload.capability, { endpoint: "/v1/metrics", status: "unknown", httpStatus: null, probedAt: null, retryAt: null });
 
     const invalid = await fetch(
       `${core.baseUrl}/api/analytics/runtime?connectionId=${encodeURIComponent(connection.id)}&range=30d`,

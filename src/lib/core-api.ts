@@ -44,7 +44,14 @@ const trafficAnalyticsSchema = z.object({ connectionId: z.string(), range: traff
 const policyTrafficStatSchema = z.object({
   name: z.string(), downloadBytes: z.number(), uploadBytes: z.number(), totalBytes: z.number(), sampleCount: z.number(), lastSeenAt: z.string(),
 });
-const policyTrafficAnalyticsSchema = z.object({ connectionId: z.string(), range: trafficRangeSchema, policies: z.array(policyTrafficStatSchema) });
+const runtimeCapabilitySchema = z.object({
+  endpoint: z.literal("/v1/metrics"),
+  status: z.enum(["supported", "unsupported", "unparseable", "unknown"]),
+  httpStatus: z.number().nullable(),
+  probedAt: z.string().nullable(),
+  retryAt: z.string().nullable(),
+});
+const policyTrafficAnalyticsSchema = z.object({ connectionId: z.string(), range: trafficRangeSchema, policies: z.array(policyTrafficStatSchema), capability: runtimeCapabilitySchema });
 const healthRangeSchema = z.enum(["24h", "7d"]);
 const dnsTrendPointSchema = z.object({ sampledAt: z.string(), domain: z.string(), delayMs: z.number(), apiLatencyMs: z.number().nullable() });
 const dnsAnalyticsSchema = z.object({ connectionId: z.string(), range: healthRangeSchema, points: z.array(dnsTrendPointSchema) });
@@ -72,7 +79,7 @@ const runtimeTrendPointSchema = z.object({
   sampledAt: z.string(), source: z.enum(["metrics", "traffic"]), uptimeSeconds: z.number().nullable(), memoryBytes: z.number().nullable(),
   activeRequests: z.number().nullable(), dnsCacheEntries: z.number().nullable(), activeBans: z.number().nullable(),
 });
-const runtimeAnalyticsSchema = z.object({ connectionId: z.string(), range: healthRangeSchema, points: z.array(runtimeTrendPointSchema) });
+const runtimeAnalyticsSchema = z.object({ connectionId: z.string(), range: healthRangeSchema, points: z.array(runtimeTrendPointSchema), capability: runtimeCapabilitySchema });
 const profileSnapshotSchema = z.object({
   id: z.string(), connectionId: z.string(), sha256: z.string().length(64), profileName: z.string(),
   source: z.enum(["scheduled", "manual", "reload"]), capturedAt: z.string(), sizeBytes: z.number(),
@@ -116,6 +123,7 @@ export type PolicyHealthCollectorStatus = z.infer<typeof policyHealthStatusSchem
 export type ErrorTrendPoint = z.infer<typeof errorTrendPointSchema>;
 export type ErrorAnalytics = z.infer<typeof errorAnalyticsSchema>;
 export type RuntimeTrendPoint = z.infer<typeof runtimeTrendPointSchema>;
+export type RuntimeCapability = z.infer<typeof runtimeCapabilitySchema>;
 export type RuntimeAnalytics = z.infer<typeof runtimeAnalyticsSchema>;
 export type ProfileSnapshot = z.infer<typeof profileSnapshotSchema>;
 export type ProfileSnapshotDetail = z.infer<typeof profileSnapshotDetailSchema>;
@@ -164,7 +172,7 @@ export const coreApi = {
   listJobs: (): Promise<ScheduledJob[]> => request(() => client.get("/automation/jobs"), z.array(jobSchema)),
   updateJob: (id: string, input: { enabled?: boolean; intervalSeconds?: number }): Promise<ScheduledJob> => request(() => client.patch(`/automation/jobs/${encodeURIComponent(id)}`, input), jobSchema),
   runJob: (id: string): Promise<JobRun> => request(() => client.post(`/automation/jobs/${encodeURIComponent(id)}/run`), runSchema),
-  listJobRuns: (limit = 100): Promise<JobRun[]> => request(() => client.get("/automation/runs", { params: { limit } }), z.array(runSchema)),
+  listJobRuns: (limit = 100, jobId?: string): Promise<JobRun[]> => request(() => client.get("/automation/runs", { params: jobId ? { limit, jobId } : { limit } }), z.array(runSchema)),
 
   getRetentionSettings: (): Promise<RetentionSettings> => request(() => client.get("/settings/retention"), retentionSettingsSchema),
   updateRetentionSettings: (settings: RetentionSettings): Promise<RetentionSettings> => request(() => client.patch("/settings/retention", settings), retentionSettingsSchema),

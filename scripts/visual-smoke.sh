@@ -32,6 +32,7 @@ ROUTES=(
   "configuration:/configuration"
   "events:/events"
   "health:/health"
+  "automation:/settings/automation"
 )
 
 mkdir -p "$OUT_DIR"
