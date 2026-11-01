@@ -3,6 +3,20 @@ import { CoreError } from "./errors.js";
 export const DEFAULT_DNS_HEALTH_DOMAIN = "www.apple.com";
 export const DNS_HIGH_LATENCY_MS = 500;
 
+export interface DnsHealthConfig {
+  domains: string[];
+  thresholdMs: number;
+}
+
+export const DEFAULT_DNS_HEALTH_CONFIG: DnsHealthConfig = {
+  domains: [DEFAULT_DNS_HEALTH_DOMAIN],
+  thresholdMs: DNS_HIGH_LATENCY_MS,
+};
+
+const MAX_DNS_HEALTH_DOMAINS = 5;
+const MIN_DNS_HEALTH_THRESHOLD_MS = 50;
+const MAX_DNS_HEALTH_THRESHOLD_MS = 5000;
+
 const DELAY_KEYS = ["delay", "latency", "timeCost", "time_cost", "duration", "ms"] as const;
 const NESTED_KEYS = ["result", "data", "dns", "measurement"] as const;
 
@@ -28,18 +42,66 @@ export function parseDnsDelayMs(body: Buffer | string): number {
   return delay;
 }
 
-export function dnsHealthDomainFromConfig(configJson: string): string {
+/** Strict operator-input validation for the dns-health job config (PATCH). */
+export function validateDnsHealthConfig(input: unknown): DnsHealthConfig {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw configError("DNS 健康检查配置必须是对象。");
+  }
+  const record = input as Record<string, unknown>;
+  if (!Array.isArray(record.domains) || record.domains.length < 1 || record.domains.length > MAX_DNS_HEALTH_DOMAINS) {
+    throw configError(`domains 需要 1–${MAX_DNS_HEALTH_DOMAINS} 个域名。`);
+  }
+  const domains: string[] = [];
+  for (const value of record.domains) {
+    if (typeof value !== "string" || !isSafeDomain(value)) {
+      throw configError("domains 包含无效主机名（不允许协议、路径或空白字符）。");
+    }
+    domains.push(value);
+  }
+  const thresholdMs = record.thresholdMs;
+  if (
+    typeof thresholdMs !== "number" ||
+    !Number.isInteger(thresholdMs) ||
+    thresholdMs < MIN_DNS_HEALTH_THRESHOLD_MS ||
+    thresholdMs > MAX_DNS_HEALTH_THRESHOLD_MS
+  ) {
+    throw configError(`thresholdMs 必须是 ${MIN_DNS_HEALTH_THRESHOLD_MS}–${MAX_DNS_HEALTH_THRESHOLD_MS} 之间的整数。`);
+  }
+  return { domains, thresholdMs };
+}
+
+/**
+ * Defensive reader for the persisted dns-health job config: anything absent,
+ * corrupt or out of bounds falls back to the built-in defaults so a bad
+ * hand-edited row can never break the collector.
+ */
+export function dnsHealthConfigFromJob(configJson: string): DnsHealthConfig {
   try {
     const parsed = JSON.parse(configJson) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return DEFAULT_DNS_HEALTH_DOMAIN;
-    const value = (parsed as Record<string, unknown>).domain;
-    if (typeof value !== "string") return DEFAULT_DNS_HEALTH_DOMAIN;
-    const domain = value.trim();
-    if (!isSafeDomain(domain)) return DEFAULT_DNS_HEALTH_DOMAIN;
-    return domain;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_DNS_HEALTH_CONFIG };
+    const record = parsed as Record<string, unknown>;
+    if (!Array.isArray(record.domains)) return { ...DEFAULT_DNS_HEALTH_CONFIG };
+    const domains: string[] = [];
+    for (const value of record.domains) {
+      if (typeof value !== "string" || !isSafeDomain(value)) return { ...DEFAULT_DNS_HEALTH_CONFIG };
+      domains.push(value);
+    }
+    if (domains.length < 1 || domains.length > MAX_DNS_HEALTH_DOMAINS) return { ...DEFAULT_DNS_HEALTH_CONFIG };
+    const thresholdMs =
+      typeof record.thresholdMs === "number" &&
+      Number.isInteger(record.thresholdMs) &&
+      record.thresholdMs >= MIN_DNS_HEALTH_THRESHOLD_MS &&
+      record.thresholdMs <= MAX_DNS_HEALTH_THRESHOLD_MS
+        ? record.thresholdMs
+        : DEFAULT_DNS_HEALTH_CONFIG.thresholdMs;
+    return { domains, thresholdMs };
   } catch {
-    return DEFAULT_DNS_HEALTH_DOMAIN;
+    return { ...DEFAULT_DNS_HEALTH_CONFIG };
   }
+}
+
+function configError(message: string): CoreError {
+  return new CoreError("invalid_job_config", 400, message);
 }
 
 function findDelay(value: unknown): number | null {

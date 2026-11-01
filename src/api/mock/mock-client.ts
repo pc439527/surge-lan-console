@@ -1,3 +1,5 @@
+import macFixture from "../fixtures/surge-mac611-redacted.json";
+import type { GatewayDevice, GatewayDevicePatch, MacFeature } from "../mac";
 import type {
   DnsCacheEntry,
   DnsResult,
@@ -350,10 +352,57 @@ function mockRequestSeed(
 }
 
 /**
+ * Demo realism (B2): the redacted fixture ships zeroed counters, so the
+ * detail drawer would render an all-zero chart. Fill the first device with
+ * plausible, internally consistent magnitudes (today ≤ h24 ≤ thisMonth ≤ total).
+ */
+function withDemoDeviceStats(device: GatewayDevice): GatewayDevice {
+  return {
+    ...device,
+    currentInSpeed: 31_000,
+    currentOutSpeed: 17_600,
+    currentSpeed: 48_600,
+    totalBytes: 12_960_000_000,
+    activeConnections: 14,
+    totalConnections: 128,
+    hasTCPConnection: true,
+    hasProxyConnection: true,
+    topHostBySingleConnectionTraffic: "cdn.example.com",
+    dhcpLastSeenTimestamp: Math.floor(Date.now() / 1000) - 120,
+    inBytesStat: {
+      m5: 96_000_000, m15: 240_000_000, m60: 640_000_000, h6: 1_800_000_000, h12: 2_900_000_000,
+      h24: 4_100_000_000, today: 2_400_000_000, thisMonth: 38_000_000_000, lastMonth: 41_000_000_000, total: 96_000_000_000,
+    },
+    outBytesStat: {
+      m5: 12_000_000, m15: 31_000_000, m60: 88_000_000, h6: 260_000_000, h12: 430_000_000,
+      h24: 620_000_000, today: 310_000_000, thisMonth: 5_900_000_000, lastMonth: 6_300_000_000, total: 14_800_000_000,
+    },
+  };
+}
+
+/**
  * In-memory Surge stand-in for development, demos and E2E.
  * Enabled only through an explicit dev/demo flag — never in production.
  */
 export class MockSurgeClient {
+  private macFeatures = { systemProxy: true, enhancedMode: true };
+  private macProfile = "Test.conf";
+  private devices = structuredClone(macFixture.devices.devices).map((device, index) =>
+    index === 0 ? withDemoDeviceStats(device) : device,
+  );
+  resetMacCapabilities() { /* mock always supports Mac management */ }
+  async getMacFeature(feature: MacFeature) { return { enabled: this.macFeatures[feature] }; }
+  async setMacFeature(feature: MacFeature, enabled: boolean) { this.macFeatures[feature] = enabled; }
+  async getProfiles() { return [...macFixture.profiles.profiles]; }
+  async checkProfile(name: string) { if (!macFixture.profiles.profiles.includes(name)) throw new Error("Unknown profile"); }
+  async switchProfile(name: string) { this.macProfile = name; }
+  async getGatewayDevices() { return structuredClone(this.devices); }
+  async updateGatewayDevice(patch: GatewayDevicePatch) {
+    this.devices = this.devices.map((device) => device.physicalAddress !== patch.physicalAddress ? device : { ...device,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.address !== undefined ? { displayIPAddress: patch.address } : {}),
+      ...(patch.shouldHandledBySurge !== undefined ? { dhcpGatewayEnabled: patch.shouldHandledBySurge } : {}) });
+  }
   private outboundMode: OutboundMode = "rule";
   private features: FeatureState = { mitm: true, rewrite: true, scripting: true, capture: false };
   private moduleNames = ["Advertising Block", "YouTube", "Quic Fix"];
@@ -377,7 +426,12 @@ export class MockSurgeClient {
     const latencyMs =
       endpoint === "/v1/outbound" ? 18 : Math.max(1, Math.round(performance.now() - started));
     const responses: Record<string, unknown> = {
+      "/v1/profiles": { profiles: await this.getProfiles() },
+      "/v1/devices": { devices: await this.getGatewayDevices() },
+      "/v1/features/system_proxy": await this.getMacFeature("systemProxy"),
+      "/v1/features/enhanced_mode": await this.getMacFeature("enhancedMode"),
       "/v1/outbound": { mode: this.outboundMode },
+      "/v1/outbound/global": { policy: "Proxy" },
       "/v1/traffic": await this.getTraffic(),
       "/v1/requests/recent": { requests: await this.getRecentRequests() },
       "/v1/policy_groups": await this.getPolicyGroups(),
@@ -415,7 +469,7 @@ export class MockSurgeClient {
   }
 
   async getPolicies(): Promise<Policies> {
-    return { "policy-groups": Object.keys(POLICY_GROUPS_DATA), proxies: POLICY_NAMES };
+    return { "policy-groups": Object.keys(POLICY_GROUPS_DATA), proxies: POLICY_NAMES, "external-policies": [{ name: "External Node 01", group: "External Group", identifier: "POLICY::visual-01" }] };
   }
 
   async getPolicyGroups(): Promise<PolicyGroups> {
@@ -556,6 +610,9 @@ export class MockSurgeClient {
 
   async getTraffic(): Promise<Traffic> {
     const rnd = rand(tick++);
+    // Per-remote connection quality (B1): srtt/rttvar in ms, retransmit 0-3%.
+    // "Test Proxy 03" intentionally has no statistics — mirrors older Surge
+    // builds and keeps the "—" fallback visible in demo/visual mode.
     return {
       startTime: Date.now() / 1000,
       interface: {
@@ -584,6 +641,7 @@ export class MockSurgeClient {
           outMaxSpeed: 0,
           out: 3_045_000_000,
           inMaxSpeed: 0,
+          statistics: [{ rttcur: 6, rttvar: 2, srtt: 9, txpackets: 48_320, txretransmitpackets: 118 }],
         },
         "HK 01": {
           outCurrentSpeed: Math.floor(rnd() * 3000 + 200),
@@ -592,6 +650,11 @@ export class MockSurgeClient {
           outMaxSpeed: 760_720,
           out: 900_000_000,
           inMaxSpeed: 37_450_000,
+          // Two remotes exercise the aggregated (mean RTT, weighted retransmit) display.
+          statistics: [
+            { rttcur: 38, rttvar: 8, srtt: 42, txpackets: 21_400, txretransmitpackets: 96 },
+            { rttcur: 55, rttvar: 11, srtt: 61, txpackets: 9_800, txretransmitpackets: 211 },
+          ],
         },
         "Test Proxy 03": {
           outCurrentSpeed: Math.floor(rnd() * 2500 + 400),
@@ -710,7 +773,7 @@ export class MockSurgeClient {
   }
 
   async getCurrentProfile(): Promise<ProfileInfo> {
-    return { name: "Profile.conf", profile: MOCK_PROFILE_TEXT, originalProfile: MOCK_PROFILE_TEXT };
+    return { name: this.macProfile, profile: MOCK_PROFILE_TEXT, originalProfile: MOCK_PROFILE_TEXT };
   }
 
   async reloadProfile(): Promise<void> {
@@ -718,6 +781,6 @@ export class MockSurgeClient {
   }
 
   async getMetrics(): Promise<string> {
-    return "# mock metrics";
+    return 'surge_build_info{version="6.11.0",build="12660",system="macOS"} 1\n';
   }
 }

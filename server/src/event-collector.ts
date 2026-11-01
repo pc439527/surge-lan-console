@@ -48,7 +48,7 @@ function eventKey(identifier: string, date: string, type: number, content: strin
   return `hash:${digest}`;
 }
 
-function severityForType(type: number): CollectedEventSeverity | null {
+export function severityForType(type: number): CollectedEventSeverity | null {
   if (type >= 2) return "error";
   if (type === 1) return "warning";
   return null;

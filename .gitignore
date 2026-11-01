@@ -17,3 +17,6 @@ data/
 .tmp-gh-auth/
 artifacts/
 .cache/
+
+# ZCode local session config
+.zcode/

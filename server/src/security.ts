@@ -147,6 +147,40 @@ export async function unlockVault(
   }
 }
 
+/**
+ * Derive a fresh salt/verifier/KEK from a new password and re-encrypt the SAME
+ * vault key (DEK) into a new envelope. The DEK never changes, so existing
+ * sessions, the runtime lease and all encrypted secrets stay valid. Only the
+ * derived KEK touches the key material; intermediates are zeroed before return.
+ */
+export async function rotatePasswordMaterial(
+  password: string,
+  vaultKey: Buffer,
+): Promise<{ passwordRecord: PasswordRecord; vaultEnvelope: VaultEnvelope }> {
+  const salt = randomBytes(16);
+  const masterKey = await deriveMasterKey(password, salt);
+  const verifier = passwordVerifier(masterKey);
+  const kek = vaultKek(masterKey);
+  const encryptedVaultKey = encryptBytes(vaultKey, kek);
+
+  masterKey.fill(0);
+  kek.fill(0);
+
+  return {
+    passwordRecord: {
+      version: 1,
+      kdf: "scrypt",
+      salt: salt.toString("base64"),
+      verifier: verifier.toString("base64"),
+    },
+    vaultEnvelope: {
+      version: 1,
+      algorithm: "aes-256-gcm",
+      ...encryptedVaultKey,
+    },
+  };
+}
+
 export function encryptSecret(plaintext: string, vaultKey: Buffer): EncryptedSecret {
   return encryptBytes(Buffer.from(plaintext, "utf8"), vaultKey);
 }

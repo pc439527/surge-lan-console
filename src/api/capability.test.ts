@@ -3,13 +3,17 @@ import {
   CAPABILITY_ENDPOINTS,
   classifyEndpointProbe,
   detectPlatform,
+  endpointVersionHint,
+  featureVersionHint,
   isFeatureUnsupported,
+  minimumSurgeVersion,
   probeCapabilities,
   supportedFeatures,
   unsupportedFeatures,
   type CapabilityFeature,
   type CapabilityReport,
 } from "./capability";
+import { ENDPOINTS } from "./endpoints";
 import { SurgeError, type SurgeErrorKind } from "./errors";
 import type { SurgeClient } from "./surge-client";
 
@@ -71,12 +75,12 @@ function featuresOf(partial: Partial<Record<CapabilityFeature, CapabilityReport[
 }
 
 describe("detectPlatform (P0-2 — platform is display-only, never guessed from a few endpoints)", () => {
-  it("detects macOS only when the FULL probed surface is supported", () => {
+  it("does not mistake an iOS 6 device with all endpoints for macOS", () => {
     expect(
       detectPlatform(
         featuresOf({ traffic: "supported", requests: "supported", policies: "supported", dns: "supported", rules: "supported", modules: "supported", scripts: "supported", events: "supported" }),
       ),
-    ).toBe("macos");
+    ).toBe("unknown");
   });
 
   it("returns unknown when ANY endpoint is missing — Apple TV / iOS share the same core", () => {
@@ -117,9 +121,9 @@ describe("probeCapabilities", () => {
     "/v1/events": { events: [] },
   };
 
-  it("builds a full supported report for a macOS-like device", async () => {
+  it("keeps full endpoint support independent of the device platform", async () => {
     const report = await probeCapabilities(stubClient(fullPayloads));
-    expect(report.platform).toBe("macos");
+    expect(report.platform).toBe("unknown");
     expect(report.platformDetected).toBe(true);
     for (const f of ["traffic", "requests", "policies", "dns", "rules", "modules", "scripts", "events"] as const) {
       expect(report.features[f]).toBe("supported");
@@ -146,9 +150,9 @@ describe("probeCapabilities", () => {
     expect(supportedFeatures(report)).toContain("traffic");
   });
 
-  it("honours a manual platform override", async () => {
-    const report = await probeCapabilities(stubClient(fullPayloads), "tvos");
-    expect(report.platform).toBe("tvos");
+  it.each(["ios", "macos", "tvos"] as const)("honours the explicit %s platform independently of coverage", async (platform) => {
+    const report = await probeCapabilities(stubClient(fullPayloads), platform);
+    expect(report.platform).toBe(platform);
     expect(report.platformDetected).toBe(false);
   });
 
@@ -171,5 +175,58 @@ describe("probeCapabilities", () => {
     const payloads = { ...fullPayloads, "/v1/outbound": errProbe("unsupported", 404) };
     const report = await probeCapabilities(stubClient(payloads));
     expect(report.latencyMs).toBeNull();
+  });
+});
+
+describe("version-compatibility hints (Wave-2 B5)", () => {
+  const build = { platform: "macos" as const, version: "6.11.0", build: "12660" };
+
+  function reportWith(overrides: Partial<CapabilityReport>): CapabilityReport {
+    return {
+      platform: "macos",
+      platformDetected: true,
+      probes: {},
+      features: {} as CapabilityReport["features"],
+      latencyMs: null,
+      probedAt: 0,
+      ...overrides,
+    };
+  }
+
+  it("picks the platform-specific minimum, or refuses when it would be a platform gap", () => {
+    const metrics = { minVersion: "5.22.0", minVersions: { ios: "5.22.0", macos: "6.9.0" } };
+    expect(minimumSurgeVersion(metrics, "macos")).toBe("6.9.0");
+    expect(minimumSurgeVersion(metrics, "ios")).toBe("5.22.0");
+    // No tvOS entry: /v1/metrics is not reachable by upgrading a TV — no hint.
+    expect(minimumSurgeVersion(metrics, "tvos")).toBeUndefined();
+    expect(minimumSurgeVersion(metrics, "unknown")).toBeUndefined();
+    // Platform-agnostic minVersion applies everywhere.
+    expect(minimumSurgeVersion({ minVersion: "4.0.6" }, "ios")).toBe("4.0.6");
+    expect(minimumSurgeVersion({}, "macos")).toBeUndefined();
+  });
+
+  it("explains an unsupported endpoint whose minimum exceeds the device build", () => {
+    const report = reportWith({ buildInfo: { platform: "ios", version: "3.9.0", build: "2000" } });
+    // /v1/profiles declares minVersion 4.0.6 — an old iOS device genuinely fails it.
+    expect(endpointVersionHint("/v1/profiles", report)).toBe("需要 Surge ≥ 4.0.6（当前 3.9.0）");
+  });
+
+  it("stays silent when the device is new enough, unknown, or the endpoint has no minimum", () => {
+    const report = reportWith({ buildInfo: build });
+    expect(endpointVersionHint("/v1/profiles", report)).toBeNull(); // 6.11.0 ≥ 4.0.6
+    expect(endpointVersionHint(ENDPOINTS.metrics, reportWith({
+      platform: "tvos",
+      buildInfo: { platform: "tvos", version: "6.0.0", build: "9000" },
+    }))).toBeNull(); // platform gap, not a version gap
+    expect(endpointVersionHint(ENDPOINTS.outboundGlobal, report)).toBeNull(); // no declared minimum
+    expect(endpointVersionHint("/v1/not-a-descriptor", report)).toBeNull();
+    expect(endpointVersionHint("/v1/profiles", reportWith({}))).toBeNull(); // buildInfo unknown → no claims
+  });
+
+  it("featureVersionHint scans the feature's gating endpoint and stays quiet today", () => {
+    const report = reportWith({ buildInfo: { platform: "ios", version: "3.9.0", build: "2000" } });
+    // Current feature descriptors declare no minimums — nothing to claim yet.
+    expect(featureVersionHint("modules", report)).toBeNull();
+    expect(featureVersionHint("traffic", report)).toBeNull();
   });
 });

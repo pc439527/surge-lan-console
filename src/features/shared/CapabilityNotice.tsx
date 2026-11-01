@@ -3,6 +3,7 @@ import { useCapabilitiesQuery } from "./capability";
 import {
   FEATURE_LABEL,
   PLATFORM_LABEL,
+  featureVersionHint,
   supportedFeatures,
   unsupportedFeatures,
   type CapabilityFeature,
@@ -14,6 +15,10 @@ import {
  *
  * 仅当能力报告已确认 unsupported 才渲染；探测中 / unknown / unreachable
  * 一律不渲染（页面走自己的加载与错误态）。
+ *
+ * Wave-2 B5: 当该功能的门控端点在描述符里声明了最低版本、且设备
+ * surge_build_info 已知、且设备确实低于该版本时，附加一行版本提示；
+ * 版本未知或已达标时保持沉默（不做无依据的断言）。
  */
 export function CapabilityNotice({ feature, api }: { feature: CapabilityFeature; api: string }) {
   const { data } = useCapabilitiesQuery();
@@ -23,6 +28,7 @@ export function CapabilityNotice({ feature, api }: { feature: CapabilityFeature;
   const unsupported = unsupportedFeatures(data);
   const supportedText = supported.length ? supported.map((f) => FEATURE_LABEL[f]).join(" · ") : "—";
   const unsupportedText = unsupported.length ? unsupported.map((f) => FEATURE_LABEL[f]).join(" · ") : "—";
+  const versionHint = featureVersionHint(feature, data);
 
   return (
     <div className="rounded-sm border border-warning/30 bg-warning/8 p-4">
@@ -36,6 +42,7 @@ export function CapabilityNotice({ feature, api }: { feature: CapabilityFeature;
             {api} 返回 404/405，能力探测已确认该平台不支持此接口。支持的功能：{supportedText}；
             不支持：{unsupportedText}。
           </p>
+          {versionHint && <p className="text-xs font-medium text-warning">{versionHint}</p>}
           <p className="text-xs text-text-tertiary">
             可在「设置 → API 诊断」查看各接口原始响应；若判定有误，可在连接设置中手动指定平台。
           </p>

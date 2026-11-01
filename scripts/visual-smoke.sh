@@ -30,9 +30,11 @@ ROUTES=(
   "modules:/modules"
   "scripts:/scripts"
   "configuration:/configuration"
+  "gateway-devices:/gateway-devices"
   "events:/events"
   "health:/health"
   "automation:/settings/automation"
+  "diagnostics:/settings/diagnostics"
 )
 
 mkdir -p "$OUT_DIR"

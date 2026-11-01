@@ -4,7 +4,9 @@ import { backup, DatabaseSync } from "node:sqlite";
 
 type DbValue = string | number | bigint | null;
 
-const MIGRATIONS: Array<{ version: number; sql: string }> = [
+// Exported for tests that replay a specific migration step (e.g. the v8
+// notification_channels rebuild) against a database seeded at an older version.
+export const MIGRATIONS: Array<{ version: number; sql: string }> = [
   {
     version: 1,
     sql: `
@@ -186,6 +188,78 @@ const MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON profile_snapshots(connection_id, captured_at DESC);
     `,
   },
+  {
+    // SQLite cannot ALTER a CHECK constraint, so notification_channels is
+    // rebuilt with provider IN ('bark','webhook'). Staging child tables
+    // reference the staging parent: dropping the original parent then fires no
+    // CASCADE/SET NULL actions (PRAGMA foreign_keys stays ON inside this
+    // transaction), and the final RENAME rewrites the staged REFERENCES
+    // clauses to the restored table name. No user data is dropped.
+    version: 8,
+    sql: `
+      CREATE TABLE notification_channels_new (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL CHECK(provider IN ('bark', 'webhook')),
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        secret_id TEXT REFERENCES secrets(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      INSERT INTO notification_channels_new(id, provider, name, enabled, secret_id, created_at, updated_at)
+        SELECT id, provider, name, enabled, secret_id, created_at, updated_at FROM notification_channels;
+
+      CREATE TABLE notification_rules_new (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL REFERENCES notification_channels_new(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        cooldown_seconds INTEGER NOT NULL DEFAULT 300 CHECK(cooldown_seconds >= 0),
+        quiet_start TEXT,
+        quiet_end TEXT,
+        time_zone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(channel_id, event_type)
+      ) STRICT;
+      INSERT INTO notification_rules_new SELECT * FROM notification_rules;
+
+      CREATE TABLE notification_history_new (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT REFERENCES notification_channels_new(id) ON DELETE SET NULL,
+        event_type TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('sent', 'error', 'suppressed')),
+        error_message TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO notification_history_new SELECT * FROM notification_history;
+
+      CREATE TABLE event_states_new (
+        channel_id TEXT NOT NULL REFERENCES notification_channels_new(id) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0, 1)),
+        last_sent_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(channel_id, fingerprint)
+      ) STRICT;
+      INSERT INTO event_states_new SELECT * FROM event_states;
+
+      DROP TABLE notification_rules;
+      DROP TABLE notification_history;
+      DROP TABLE event_states;
+      DROP TABLE notification_channels;
+      ALTER TABLE notification_channels_new RENAME TO notification_channels;
+      ALTER TABLE notification_rules_new RENAME TO notification_rules;
+      ALTER TABLE notification_history_new RENAME TO notification_history;
+      ALTER TABLE event_states_new RENAME TO event_states;
+      CREATE INDEX IF NOT EXISTS idx_notification_history_created
+        ON notification_history(created_at DESC);
+    `,
+  },
 ];
 
 export class AppDatabase {
@@ -262,9 +336,17 @@ export class AppDatabase {
     this.execute("DELETE FROM app_meta WHERE key = ?", key);
   }
 
-  quickCheck(): boolean {
-    const row = this.db.prepare("PRAGMA quick_check").get() as Record<string, unknown> | undefined;
-    return row ? Object.values(row)[0] === "ok" : false;
+  /**
+   * Cheap liveness probe for the hot /api/health path (Docker HEALTHCHECK polls
+   * it every 30s). Full PRAGMA quick_check integrity runs live only in the
+   * low-frequency backup/restore validation path (backup-service).
+   */
+  ping(): boolean {
+    try {
+      return this.db.prepare("SELECT 1 AS ok").get() !== undefined;
+    } catch {
+      return false;
+    }
   }
 
   async backupTo(destination: string): Promise<number> {

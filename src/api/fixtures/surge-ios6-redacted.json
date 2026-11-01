@@ -1,0 +1,503 @@
+{
+  "provenance": "Real iOS 6 response, 2026-10-31. Policy names, identifiers and filter entries replaced; initialization instructions omitted. No credentials captured.",
+  "policies": {
+    "proxies": [
+      "Local 1",
+      "Local 2"
+    ],
+    "policy-groups": [
+      "Group 1",
+      "Group 2",
+      "Group 3",
+      "Group 4",
+      "Group 5",
+      "Group 6",
+      "Group 7",
+      "Group 8",
+      "Group 9",
+      "Group 10",
+      "Group 11",
+      "Group 12",
+      "Group 13",
+      "Group 14",
+      "Group 15",
+      "Group 16",
+      "Group 17",
+      "Group 18",
+      "Group 19",
+      "Group 20",
+      "Group 21",
+      "Group 22",
+      "Group 23"
+    ],
+    "external-policies": [
+      {
+        "name": "External 1",
+        "group": "External Group 1",
+        "identifier": "POLICY::redacted-1"
+      },
+      {
+        "name": "External 2",
+        "group": "External Group 1",
+        "identifier": "POLICY::redacted-2"
+      },
+      {
+        "name": "External 3",
+        "group": "External Group 1",
+        "identifier": "POLICY::redacted-3"
+      },
+      {
+        "name": "External 4",
+        "group": "External Group 1",
+        "identifier": "POLICY::redacted-4"
+      },
+      {
+        "name": "External 5",
+        "group": "External Group 1",
+        "identifier": "POLICY::redacted-5"
+      },
+      {
+        "name": "External 6",
+        "group": "External Group 2",
+        "identifier": "POLICY::redacted-6"
+      },
+      {
+        "name": "External 7",
+        "group": "External Group 2",
+        "identifier": "POLICY::redacted-7"
+      },
+      {
+        "name": "External 8",
+        "group": "External Group 2",
+        "identifier": "POLICY::redacted-8"
+      },
+      {
+        "name": "External 9",
+        "group": "External Group 2",
+        "identifier": "POLICY::redacted-9"
+      },
+      {
+        "name": "External 10",
+        "group": "External Group 2",
+        "identifier": "POLICY::redacted-10"
+      },
+      {
+        "name": "External 11",
+        "group": "External Group 3",
+        "identifier": "POLICY::redacted-11"
+      },
+      {
+        "name": "External 12",
+        "group": "External Group 3",
+        "identifier": "POLICY::redacted-12"
+      },
+      {
+        "name": "External 13",
+        "group": "External Group 3",
+        "identifier": "POLICY::redacted-13"
+      },
+      {
+        "name": "External 14",
+        "group": "External Group 3",
+        "identifier": "POLICY::redacted-14"
+      },
+      {
+        "name": "External 15",
+        "group": "External Group 3",
+        "identifier": "POLICY::redacted-15"
+      },
+      {
+        "name": "External 16",
+        "group": "External Group 4",
+        "identifier": "POLICY::redacted-16"
+      },
+      {
+        "name": "External 17",
+        "group": "External Group 4",
+        "identifier": "POLICY::redacted-17"
+      },
+      {
+        "name": "External 18",
+        "group": "External Group 4",
+        "identifier": "POLICY::redacted-18"
+      },
+      {
+        "name": "External 19",
+        "group": "External Group 4",
+        "identifier": "POLICY::redacted-19"
+      }
+    ]
+  },
+  "captureFilters": {
+    "filters": {
+      "on-disk": {
+        "disabledKeywords": [],
+        "keywords": [],
+        "httpOnly": false,
+        "hideCrashReporterRequests": true,
+        "type": "off",
+        "hideAppleRequests": false,
+        "hideUDP": false
+      },
+      "in-memory": {
+        "disabledKeywords": [],
+        "keywords": [],
+        "httpOnly": false,
+        "hideCrashReporterRequests": true,
+        "type": "off",
+        "hideAppleRequests": false,
+        "hideUDP": false
+      }
+    },
+    "active": "in-memory"
+  },
+  "mcpInitialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "serverInfo": {
+        "name": "surge",
+        "title": "Surge",
+        "version": "6.100.0"
+      }
+    }
+  },
+  "mcpTools": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "tools": [
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "Get status",
+            "readOnlyHint": true,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "Get status",
+          "name": "get_status",
+          "description": "Show the current profile name and path, outbound mode, global policy, feature switches (MITM, rewrite, scripting, HTTP capture, packet capture, cellular mode), uptime, and the Surge, Core, and controller protocol versions. Start here to learn the state of Surge.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "Get network summary",
+            "readOnlyHint": true,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "Get network summary",
+          "name": "get_network_summary",
+          "description": "Passive snapshot of the network: interfaces, router, IPv4/IPv6 availability, DNS servers and state, and current warnings. No traffic is sent. Run it first when diagnosing a network problem, before active tests.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "Match rule",
+            "readOnlyHint": true,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "Match rule",
+          "name": "match_rule",
+          "description": "Evaluate the active rule set for a destination without creating a connection, and show the matched rule and final policy. Set explain to walk every policy group hop with its decision reason, the smart group pick, the underlying proxy chain, and evaluation notes; use it when the question is why. A hostname defaults to TCP port 443; an HTTP(S) URL also supplies the URL, Host, SNI, protocol, and port. Rules that depend on DNS or IP databases can be checked with dns_lookup and geoip_lookup.",
+          "inputSchema": {
+            "properties": {
+              "source_port": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 65535,
+                "description": "Source port."
+              },
+              "protocol": {
+                "type": "string",
+                "description": "Protocol, such as TCP, UDP, HTTP, HTTPS, QUIC, or STUN."
+              },
+              "source_address": {
+                "type": "string",
+                "description": "Source IPv4 or IPv6 address."
+              },
+              "is_local": {
+                "type": "boolean",
+                "description": "Whether the request originates on this device."
+              },
+              "explain": {
+                "type": "boolean",
+                "description": "Explain the policy group resolution. Default false."
+              },
+              "url": {
+                "type": "string",
+                "description": "Full URL; affects URL-REGEX rules."
+              },
+              "sni": {
+                "type": "string",
+                "description": "TLS server name."
+              },
+              "http_host": {
+                "type": "string",
+                "description": "HTTP Host value."
+              },
+              "client_mac": {
+                "type": "string",
+                "description": "Client MAC address."
+              },
+              "target": {
+                "type": "string",
+                "description": "Hostname, IP address, or HTTP(S) URL."
+              },
+              "device_name": {
+                "type": "string",
+                "description": "Gateway-mode client device name."
+              },
+              "process_path": {
+                "type": "string",
+                "description": "Source process path; affects PROCESS-NAME rules."
+              },
+              "user_agent": {
+                "type": "string",
+                "description": "HTTP User-Agent."
+              },
+              "listen_port": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 65535,
+                "description": "Inbound listener port."
+              },
+              "port": {
+                "minimum": 0,
+                "type": "integer",
+                "maximum": 65535,
+                "description": "Destination port."
+              }
+            },
+            "type": "object",
+            "required": [
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "DNS lookup",
+            "readOnlyHint": true,
+            "openWorldHint": true,
+            "idempotentHint": false
+          },
+          "title": "DNS lookup",
+          "name": "dns_lookup",
+          "description": "Resolve a domain through Surge's DNS client and show the addresses, the answering server, the interface, the path, and the timing. Set trace to include the resolver log.",
+          "inputSchema": {
+            "properties": {
+              "trace": {
+                "type": "boolean",
+                "description": "Include the resolver trace log. Default false."
+              },
+              "interface": {
+                "type": "string",
+                "description": "Force the lookup through one interface, such as en0."
+              },
+              "domain": {
+                "type": "string",
+                "description": "Domain name."
+              }
+            },
+            "type": "object",
+            "required": [
+              "domain"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "GeoIP lookup",
+            "readOnlyHint": true,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "GeoIP lookup",
+          "name": "geoip_lookup",
+          "description": "Look up an IP address in the GeoIP and IP-ASN databases Surge uses for GEOIP and IP-ASN rules.",
+          "inputSchema": {
+            "properties": {
+              "address": {
+                "type": "string",
+                "description": "IPv4 or IPv6 address."
+              }
+            },
+            "type": "object",
+            "required": [
+              "address"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": true,
+            "title": "Replace profile section",
+            "readOnlyHint": false,
+            "openWorldHint": false,
+            "idempotentHint": false
+          },
+          "title": "Replace profile section",
+          "name": "replace_profile_section",
+          "description": "Replace the whole content of one profile section, or create it, and reload the profile. Read it with get_profile_section first and pass its revision, so a change made in the meantime is not overwritten. The content is every line of the section without the [header]; it is written to the file that holds the section, and nothing else in any file changes. The whole profile is validated with the new content before anything is written; an invalid change is rejected with the parser's error. For a temporary routing change, prefer edit_temporary_rules.",
+          "inputSchema": {
+            "properties": {
+              "section": {
+                "type": "string",
+                "description": "Section name without brackets."
+              },
+              "content": {
+                "type": "string",
+                "description": "The complete new content of the section, one line per line, without the header. An empty string empties the section."
+              },
+              "revision": {
+                "type": "string",
+                "description": "The revision from get_profile_section or list_profile_sections. Strongly recommended."
+              }
+            },
+            "type": "object",
+            "required": [
+              "section",
+              "content"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "Get capture filters",
+            "readOnlyHint": true,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "Get capture filters",
+          "name": "get_capture_filters",
+          "description": "Show the filters that decide which requests are recorded: in-memory for the recent requests kept while HTTP capture is off, on-disk for an HTTP capture session. active names the one in effect. A request is hidden when a hide option matches it, when httpOnly is on and it is not HTTP, or when the keyword filter rejects its URL: with-keywords keeps URLs containing an enabled keyword, without-keywords keeps those containing none, pattern keeps URLs matching a pattern (* and ?; a pattern prefixed with - excludes a hostname).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "title": "Set capture filter",
+            "readOnlyHint": false,
+            "openWorldHint": false,
+            "idempotentHint": true
+          },
+          "title": "Set capture filter",
+          "name": "set_capture_filter",
+          "description": "Change one capture filter; omitted options stay as they are. keywords replaces the whole list, then the add, remove, enable, and disable lists are applied. A disabled entry stays in the list without taking effect. Returns the filter as applied.",
+          "inputSchema": {
+            "properties": {
+              "removeKeywords": {
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "description": "Entries to remove."
+              },
+              "keywords": {
+                "description": "Replace the keyword or pattern list, all entries enabled; an empty array clears it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "scope": {
+                "type": "string",
+                "description": "in-memory filters the recent requests kept while HTTP capture is off; on-disk filters an HTTP capture session.",
+                "enum": [
+                  "in-memory",
+                  "on-disk"
+                ]
+              },
+              "disableKeywords": {
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "description": "Entries to keep in the list but turn off."
+              },
+              "httpOnly": {
+                "type": "boolean",
+                "description": "Record only HTTP and HTTPS requests."
+              },
+              "addKeywords": {
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "description": "Entries to add, or to turn back on if disabled."
+              },
+              "enableKeywords": {
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "description": "Entries to turn on."
+              },
+              "hideCrashReporterRequests": {
+                "type": "boolean",
+                "description": "Hide requests to crash reporters and analytics services."
+              },
+              "type": {
+                "type": "string",
+                "description": "How the keyword list filters request URLs.",
+                "enum": [
+                  "off",
+                  "with-keywords",
+                  "without-keywords",
+                  "pattern"
+                ]
+              },
+              "hideAppleRequests": {
+                "type": "boolean",
+                "description": "Hide requests to Apple and iCloud."
+              },
+              "hideUDP": {
+                "type": "boolean",
+                "description": "Hide UDP sessions."
+              }
+            },
+            "type": "object",
+            "required": [
+              "scope"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}

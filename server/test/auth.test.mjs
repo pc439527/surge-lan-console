@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import { createCoreApp } from "../dist/app.js";
+import { AuthService } from "../dist/auth-service.js";
 
 async function startCore() {
   const app = createCoreApp({
@@ -179,6 +180,53 @@ test("unlock limiting ignores spoofed X-Forwarded-For values", async () => {
     assert.equal(blocked.status, 429);
     assert.equal((await blocked.json()).error.code, "too_many_attempts");
   } finally {
+    await core.close();
+  }
+});
+
+test("concurrent HTTP unlocks admit one KDF and rejected requests do not exhaust failure budget", async () => {
+  const core = await startCore();
+  const post = (path, body) => fetch(`${core.baseUrl}${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const originalUnlock = AuthService.prototype.unlock;
+  let release;
+  let entered;
+  let pending;
+  const held = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  try {
+    const setup = await post("/api/auth/setup", { password: "4829", confirmPassword: "4829" });
+    assert.equal(setup.status, 201);
+    const cookie = sessionCookie(setup);
+    await fetch(`${core.baseUrl}/api/auth/lock`, { method: "POST", headers: { cookie } });
+    // Hold at the KDF boundary so the HTTP concurrency assertion does not
+    // depend on CPU speed or how quickly the operating system delivers sockets.
+    AuthService.prototype.unlock = async function (...args) {
+      entered();
+      await held;
+      return originalUnlock.apply(this, args);
+    };
+    pending = post("/api/auth/unlock", { password: "0000" });
+    await started;
+    const responses = await Promise.all(Array.from({ length: 20 }, () => post("/api/auth/unlock", { password: "0000" })));
+    for (const response of responses) {
+      assert.equal(response.status, 429);
+      assert.equal((await response.json()).error.code, "unlock_busy");
+      assert.equal(response.headers.get("retry-after"), "1");
+    }
+    release();
+    assert.equal((await pending).status, 401);
+    AuthService.prototype.unlock = originalUnlock;
+    // Busy rejections are not bad credentials: a correct PIN must still work.
+    assert.equal((await post("/api/auth/unlock", { password: "4829" })).status, 200);
+    // Malformed input must release admission too.
+    assert.equal((await post("/api/auth/unlock", { password: "12" })).status, 400);
+    assert.equal((await post("/api/auth/unlock", { password: "4829" })).status, 200);
+  } finally {
+    release();
+    if (pending) await pending;
+    AuthService.prototype.unlock = originalUnlock;
     await core.close();
   }
 });

@@ -1,3 +1,4 @@
+import type { AppDatabase } from "./database.js";
 import type { ConnectionCredentials } from "./connection-service.js";
 import { CoreError } from "./errors.js";
 import type { SurgeTransport } from "./surge-transport.js";
@@ -441,4 +442,39 @@ export function parseNodeQualitySnapshot(
     degraded: root.degraded === true,
     measuredAt: typeof root.measuredAt === "string" ? root.measuredAt : null,
   };
+}
+
+export interface NodeLatencyPoint {
+  sampledAt: string;
+  latencyMs: number | null;
+}
+
+export interface NodeLatencyHistory {
+  connectionId: string;
+  node: string;
+  points: NodeLatencyPoint[];
+}
+
+/**
+ * Latency series for one node, extracted from kind='node-quality' samples.
+ * The node may be addressed by its stable key or display name; an unknown or
+ * absent node yields empty points (200), not an error. The most recent N
+ * samples are returned oldest → newest.
+ */
+export function queryNodeLatencyHistory(database: AppDatabase, connectionId: string, node: string, limit: number): NodeLatencyHistory {
+  const safeLimit = Math.max(10, Math.min(500, Math.floor(limit) || 100));
+  const rows = database.queryAll<{ value_json: string; sampled_at: string }>(`
+    SELECT value_json, sampled_at FROM collector_samples
+    WHERE connection_id = ? AND kind = 'node-quality'
+    ORDER BY sampled_at DESC, id DESC LIMIT ?
+  `, connectionId, safeLimit);
+  const points: NodeLatencyPoint[] = [];
+  for (const row of rows) {
+    const snapshot = parseNodeQualitySnapshot(row.value_json);
+    if (!snapshot) continue;
+    const entry = snapshot.nodes.find((candidate) => candidate.key === node || candidate.name === node);
+    if (entry) points.push({ sampledAt: row.sampled_at, latencyMs: entry.latencyMs });
+  }
+  points.reverse();
+  return { connectionId, node, points };
 }

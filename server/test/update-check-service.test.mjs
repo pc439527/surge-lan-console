@@ -60,3 +60,17 @@ test("update checker returns a sanitized error for inaccessible private GitHub",
   assert.match(result.message, /HTTP 404/);
   assert.equal(result.message.includes("super-secret-token"), false);
 });
+
+test("update checker rejects oversized response bodies through the incremental read path", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ version: "0.6.0", commit: "1234567890abcdef", padding: "x".repeat(200 * 1024) }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const service = new UpdateCheckService({ manifestUrl: "https://updates.example.com/latest.json", cacheMs: 60_000 });
+  const result = await service.check({ version: "0.5.0", commit: "abcdef1", branch: "main" });
+  assert.equal(result.status, "error");
+  assert.match(result.message, /128 KB/);
+});

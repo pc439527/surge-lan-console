@@ -18,6 +18,7 @@ const EVENT_TYPES: ConsoleEventType[] = [
   "profile-reload-success", "profile-reload-failure",
   "scheduled-job-failure", "scheduled-job-recovery",
   "engine-restart", "unauthorized-ban", "daily-digest",
+  "profile-changed", "update-available", "traffic-threshold",
 ];
 
 /**
@@ -44,13 +45,58 @@ const STATELESS_EVENT_TYPES = new Set<ConsoleEventType>([
   "engine-restart",
   "unauthorized-ban",
   "daily-digest",
+  "profile-changed",
+  "update-available",
 ]);
 
+export type NotificationProvider = "bark" | "webhook";
 
+const HISTORY_STATUSES = ["sent", "error", "suppressed"] as const;
+export type NotificationHistoryStatus = (typeof HISTORY_STATUSES)[number];
+
+/** JSON payload POSTed to webhook channels. */
+export interface WebhookPayload {
+  event: string;
+  title: string;
+  body: string;
+  fingerprint: string;
+  occurredAt: string;
+}
+
+/**
+ * Pure request description for a webhook delivery, split out from sendWebhook
+ * so the body/header contract (content-type, optional Bearer token) is unit
+ * testable without a real socket. The token never leaves this structure except
+ * into the Authorization header.
+ */
+export function webhookRequestInit(
+  endpoint: string,
+  token: string | null,
+  payload: WebhookPayload,
+): { protocol: string; hostname: string; port: string; path: string; servername?: string; headers: Record<string, string>; body: Buffer } {
+  const target = new URL(endpoint);
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    Host: target.host,
+    "Content-Length": String(body.byteLength),
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return {
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port,
+    path: `${target.pathname}${target.search}`,
+    servername: target.protocol === "https:" ? target.hostname : undefined,
+    headers,
+    body,
+  };
+}
 
 interface ChannelRow {
   id: string;
-  provider: "bark";
+  provider: NotificationProvider;
   name: string;
   enabled: number;
   secret_id: string | null;
@@ -79,7 +125,7 @@ interface EventStateRow {
 
 export interface NotificationChannel {
   id: string;
-  provider: "bark";
+  provider: NotificationProvider;
   name: string;
   enabled: boolean;
   configured: boolean;
@@ -126,9 +172,9 @@ export function isForbiddenNotificationAddress(address: string): boolean {
 async function resolveNotificationTarget(hostname: string): Promise<{ address: string; family: number }> {
   let results;
   try { results = await lookup(hostname, { all: true, verbatim: true }); }
-  catch { throw new CoreError("bark_unreachable", 502, "无法解析 Bark 服务地址。"); }
+  catch { throw new CoreError("bark_unreachable", 502, "无法解析通知服务地址。"); }
   if (results.length === 0 || results.some((entry) => isForbiddenNotificationAddress(entry.address))) {
-    throw new CoreError("invalid_bark_endpoint", 400, "Bark 服务解析到了禁止访问的地址。");
+    throw new CoreError("invalid_bark_endpoint", 400, "通知服务解析到了禁止访问的地址。");
   }
   return results[0] as { address: string; family: number };
 }
@@ -142,10 +188,36 @@ export class NotificationService {
     private readonly runtimeVault: RuntimeVault,
     eventBus: EventBus,
   ) {
-    this.unsubscribe = eventBus.subscribe((event) => { void this.handleEvent(event); });
+    // Notification dispatch runs detached from the publisher: a rejection
+    // inside handleEvent (vault locked mid-flight, DB closed after restore...)
+    // must be logged generically, never surface as an unhandled rejection.
+    this.unsubscribe = eventBus.subscribe((event) => {
+      this.handleEvent(event).catch(() => {
+        console.error("[core] notification dispatch failed; event dropped");
+      });
+    });
+    // Channels created before a new event type existed miss its rule row;
+    // backfill is idempotent (INSERT OR IGNORE on the unique pair).
+    this.ensureRulesForNewEventTypes();
   }
 
   close(): void { this.unsubscribe(); }
+
+  private ensureRulesForNewEventTypes(): void {
+    const channels = this.database.queryAll<{ id: string }>("SELECT id FROM notification_channels");
+    if (channels.length === 0) return;
+    const now = new Date().toISOString();
+    this.database.transaction(() => {
+      for (const channel of channels) {
+        for (const eventType of EVENT_TYPES) {
+          this.database.execute(`
+            INSERT OR IGNORE INTO notification_rules(id, channel_id, event_type, enabled, cooldown_seconds, quiet_start, quiet_end, time_zone, created_at, updated_at)
+            VALUES (?, ?, ?, 1, ?, NULL, NULL, 'Asia/Shanghai', ?, ?)
+          `, `rule-${randomUUID()}`, channel.id, eventType, this.defaultCooldown(eventType), now, now);
+        }
+      }
+    });
+  }
 
   listChannels(): NotificationChannel[] {
     return this.database.queryAll<ChannelRow>(`
@@ -154,19 +226,37 @@ export class NotificationService {
     `).map((row) => this.publicChannel(row));
   }
 
-  saveChannel(input: { id?: string; name: string; endpoint?: string; enabled?: boolean }, vaultKey: Buffer): NotificationChannel {
+  saveChannel(
+    input: { id?: string; provider?: string; name: string; endpoint?: string; token?: string; enabled?: boolean },
+    vaultKey: Buffer,
+  ): NotificationChannel {
     const name = input.name.trim();
     if (!name || name.length > 80) throw new CoreError("invalid_channel", 400, "通知渠道名称不能为空且不能超过 80 个字符。");
     const existing = input.id ? this.findChannel(input.id) : null;
     const id = existing?.id ?? `notify-${randomUUID()}`;
-    const secretId = existing?.secret_id ?? `notification:${id}:bark-endpoint`;
+    // Provider is fixed at creation so the stored secret kind stays consistent;
+    // PATCH keeps the existing provider and converting means a new channel.
+    const provider: NotificationProvider = existing?.provider ?? (input.provider === "webhook" ? "webhook" : "bark");
     const endpoint = input.endpoint?.trim();
-    if (!existing && !endpoint) throw new CoreError("bark_endpoint_required", 400, "请填写 Bark Token 地址。");
-    if (endpoint) this.validateBarkEndpoint(endpoint);
+    if (!existing && !endpoint) {
+      throw new CoreError(
+        provider === "webhook" ? "webhook_endpoint_required" : "bark_endpoint_required",
+        400,
+        provider === "webhook" ? "请填写 Webhook 推送地址。" : "请填写 Bark Token 地址。",
+      );
+    }
+    if (endpoint) this.validateNotificationEndpoint(provider, endpoint);
+    const secretId = existing?.secret_id ?? `notification:${id}:${provider}-endpoint`;
     const now = new Date().toISOString();
 
     this.database.transaction(() => {
-      if (endpoint) this.vault.put(secretId, "bark-endpoint", endpoint, vaultKey);
+      if (endpoint) this.vault.put(secretId, `${provider}-endpoint`, endpoint, vaultKey);
+      if (provider === "webhook" && typeof input.token === "string") {
+        // Empty string explicitly clears the token; undefined leaves it untouched.
+        const token = input.token.trim();
+        if (token) this.vault.put(`notification:${id}:webhook-token`, "webhook-token", token, vaultKey);
+        else this.vault.delete(`notification:${id}:webhook-token`);
+      }
       if (existing) {
         this.database.execute(`
           UPDATE notification_channels SET name = ?, enabled = ?, secret_id = ?, updated_at = ? WHERE id = ?
@@ -174,8 +264,8 @@ export class NotificationService {
       } else {
         this.database.execute(`
           INSERT INTO notification_channels(id, provider, name, enabled, secret_id, created_at, updated_at)
-          VALUES (?, 'bark', ?, ?, ?, ?, ?)
-        `, id, name, input.enabled === false ? 0 : 1, secretId, now, now);
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `, id, provider, name, input.enabled === false ? 0 : 1, secretId, now, now);
         for (const eventType of EVENT_TYPES) {
           this.database.execute(`
             INSERT INTO notification_rules(id, channel_id, event_type, enabled, cooldown_seconds, quiet_start, quiet_end, time_zone, created_at, updated_at)
@@ -192,6 +282,7 @@ export class NotificationService {
     this.database.transaction(() => {
       this.database.execute("DELETE FROM notification_channels WHERE id = ?", id);
       if (row.secret_id) this.vault.delete(row.secret_id);
+      this.vault.delete(`notification:${id}:webhook-token`);
     });
   }
 
@@ -229,30 +320,69 @@ export class NotificationService {
     return this.listRules().find((rule) => rule.id === id) as NotificationRule;
   }
 
-  listHistory(limit = 100): NotificationHistoryItem[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
-    return this.database.queryAll<{
+  listHistory(query: { status?: string; eventType?: string; limit?: number } = {}): {
+    history: NotificationHistoryItem[];
+    counts: Record<NotificationHistoryStatus, number>;
+  } {
+    const rawLimit = Number.isFinite(query.limit) ? Math.floor(query.limit as number) : 20;
+    const safeLimit = Math.max(1, Math.min(200, rawLimit));
+    const status = HISTORY_STATUSES.find((candidate) => candidate === query.status);
+    const eventType = query.eventType?.trim() || undefined;
+
+    const filters: string[] = [];
+    const params: Array<string | number> = [];
+    if (status) { filters.push("status = ?"); params.push(status); }
+    if (eventType) { filters.push("event_type = ?"); params.push(eventType); }
+    const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
+    const history = this.database.queryAll<{
       id: string; channel_id: string | null; event_type: string; fingerprint: string; title: string; body: string;
-      status: "sent" | "error" | "suppressed"; error_message: string | null; created_at: string;
+      status: NotificationHistoryStatus; error_message: string | null; created_at: string;
     }>(`
       SELECT id, channel_id, event_type, fingerprint, title, body, status, error_message, created_at
-      FROM notification_history ORDER BY created_at DESC LIMIT ?
-    `, safeLimit).map((row) => ({
+      FROM notification_history ${where} ORDER BY created_at DESC LIMIT ?
+    `, ...params, safeLimit).map((row) => ({
       id: row.id, channelId: row.channel_id, eventType: row.event_type, fingerprint: row.fingerprint,
       title: row.title, body: row.body, status: row.status, errorMessage: row.error_message, createdAt: row.created_at,
     }));
+
+    // Chips must stay stable while the list is filtered: counts always cover
+    // every entry of the last 30 days regardless of the active filters.
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const counts: Record<NotificationHistoryStatus, number> = { sent: 0, error: 0, suppressed: 0 };
+    for (const row of this.database.queryAll<{ status: NotificationHistoryStatus; count: number }>(`
+      SELECT status, COUNT(*) AS count FROM notification_history WHERE created_at >= ? GROUP BY status
+    `, since)) {
+      counts[row.status] = row.count;
+    }
+    return { history, counts };
   }
 
   async testChannel(id: string, vaultKey: Buffer): Promise<void> {
     const row = this.requireChannelRow(id);
-    if (!row.secret_id) throw new CoreError("channel_not_configured", 409, "Bark 渠道尚未配置 Token 地址。");
-    const endpoint = this.vault.read(row.secret_id, "bark-endpoint", vaultKey);
+    if (!row.secret_id) {
+      throw new CoreError(
+        "channel_not_configured",
+        409,
+        row.provider === "webhook" ? "Webhook 渠道尚未配置推送地址。" : "Bark 渠道尚未配置 Token 地址。",
+      );
+    }
+    const title = "Surge LAN Console";
+    const successBody = row.provider === "webhook" ? "Webhook 通知测试成功" : "Bark 通知测试成功";
+    const failureBody = row.provider === "webhook" ? "Webhook 通知测试失败" : "Bark 通知测试失败";
     try {
-      await this.sendBark(endpoint, "Surge LAN Console", "Bark 通知测试成功");
-      this.recordHistory(id, "test", `test:${id}`, "Surge LAN Console", "Bark 通知测试成功", "sent", null);
+      if (row.provider === "webhook") {
+        const endpoint = this.vault.read(row.secret_id, "webhook-endpoint", vaultKey);
+        await this.sendWebhook(endpoint, this.webhookToken(id, vaultKey), {
+          event: "test", title, body: successBody, fingerprint: `test:${id}`, occurredAt: new Date().toISOString(),
+        });
+      } else {
+        const endpoint = this.vault.read(row.secret_id, "bark-endpoint", vaultKey);
+        await this.sendBark(endpoint, title, successBody);
+      }
+      this.recordHistory(id, "test", `test:${id}`, title, successBody, "sent", null);
     } catch (error) {
-      const message = error instanceof CoreError ? error.message : "Bark 推送失败";
-      this.recordHistory(id, "test", `test:${id}`, "Surge LAN Console", "Bark 通知测试失败", "error", message);
+      const message = error instanceof CoreError ? error.message : "通知测试推送失败";
+      this.recordHistory(id, "test", `test:${id}`, title, failureBody, "error", message);
       throw error;
     }
   }
@@ -327,25 +457,54 @@ export class NotificationService {
       return;
     }
 
-    const key = this.runtimeVault.getKey();
     try {
-      const endpoint = this.vault.read(channel.secret_id, "bark-endpoint", key);
-      await this.sendBark(endpoint, event.title, event.body);
-      const sentAt = new Date().toISOString();
-      // Provider delivery SUCCEEDED → reflect the event on the Active model:
-      //  - stateful failure → Active (one notification per condition)
-      //  - stateful recovery → cleared (so a later failure may notify again)
-      //  - stateless occurrence → cooldown stamp only, Active never touched.
-      // A failed delivery (catch below) never writes event_states, so Bark
-      // errors can not establish an Active condition nobody received.
-      this.setEventState(channel.id, event.fingerprint, stateful ? !event.recovery : false, sentAt);
-      this.recordHistory(channel.id, event.type, event.fingerprint, event.title, event.body, "sent", null);
+      // getKey is inside the try on purpose: a lock landing between the
+      // isUnlocked check in handleEvent and this point must degrade to a
+      // recorded failed delivery, not an escaping rejection.
+      const key = this.runtimeVault.getKey();
+      try {
+        await this.deliver(channel, channel.secret_id, event, key);
+        const sentAt = new Date().toISOString();
+        // Provider delivery SUCCEEDED → reflect the event on the Active model:
+        //  - stateful failure → Active (one notification per condition)
+        //  - stateful recovery → cleared (so a later failure may notify again)
+        //  - stateless occurrence → cooldown stamp only, Active never touched.
+        // A failed delivery (catch below) never writes event_states, so provider
+        // errors can not establish an Active condition nobody received.
+        this.setEventState(channel.id, event.fingerprint, stateful ? !event.recovery : false, sentAt);
+        this.recordHistory(channel.id, event.type, event.fingerprint, event.title, event.body, "sent", null);
+      } finally {
+        key.fill(0);
+      }
     } catch (error) {
-      const message = error instanceof CoreError ? error.message : "Bark 推送失败";
+      const message = error instanceof CoreError
+        ? error.message
+        : channel.provider === "webhook" ? "Webhook 推送失败" : "Bark 推送失败";
       this.recordHistory(channel.id, event.type, event.fingerprint, event.title, event.body, "error", message);
-    } finally {
-      key.fill(0);
     }
+  }
+
+  /** Read the provider endpoint + token from the vault and route per provider. */
+  private async deliver(channel: ChannelRow, secretId: string, event: ConsoleEvent, key: Buffer): Promise<void> {
+    if (channel.provider === "webhook") {
+      const endpoint = this.vault.read(secretId, "webhook-endpoint", key);
+      await this.sendWebhook(endpoint, this.webhookToken(channel.id, key), {
+        event: event.type,
+        title: event.title,
+        body: event.body,
+        fingerprint: event.fingerprint,
+        occurredAt: event.occurredAt ?? new Date().toISOString(),
+      });
+      return;
+    }
+    const endpoint = this.vault.read(secretId, "bark-endpoint", key);
+    await this.sendBark(endpoint, event.title, event.body);
+  }
+
+  private webhookToken(channelId: string, key: Buffer): string | null {
+    const secretId = `notification:${channelId}:webhook-token`;
+    if (!this.vault.has(secretId)) return null;
+    return this.vault.read(secretId, "webhook-token", key);
   }
 
   private providerBackoffRemaining(channelId: string): number {
@@ -390,6 +549,34 @@ export class NotificationService {
     });
   }
 
+  private async sendWebhook(endpoint: string, token: string | null, payload: WebhookPayload): Promise<void> {
+    const init = webhookRequestInit(endpoint, token, payload);
+    const resolved = await resolveNotificationTarget(init.hostname);
+    const requestFn = init.protocol === "https:" ? httpsRequest : httpRequest;
+    await new Promise<void>((resolve, reject) => {
+      const request = requestFn({
+        protocol: init.protocol,
+        hostname: resolved.address,
+        family: resolved.family,
+        port: init.port || undefined,
+        path: init.path,
+        method: "POST",
+        servername: init.servername,
+        headers: init.headers,
+      }, (response) => {
+        response.resume();
+        response.on("end", () => {
+          const status = response.statusCode ?? 500;
+          if (status >= 200 && status < 300) resolve();
+          else reject(new CoreError("webhook_failed", 502, `Webhook 服务返回 HTTP ${status}。`));
+        });
+      });
+      request.setTimeout(8_000, () => request.destroy(new Error("timeout")));
+      request.on("error", () => reject(new CoreError("webhook_unreachable", 502, "无法连接 Webhook 服务。")));
+      request.end(init.body);
+    });
+  }
+
   private setEventState(channelId: string, fingerprint: string, active: boolean, lastSentAt: string | null): void {
     this.database.execute(`
       INSERT INTO event_states(channel_id, fingerprint, active, last_sent_at, updated_at)
@@ -421,14 +608,25 @@ export class NotificationService {
     return { id: row.id, provider: row.provider, name: row.name, enabled: Boolean(row.enabled), configured: Boolean(row.secret_id), createdAt: row.created_at, updatedAt: row.updated_at };
   }
 
-  private validateBarkEndpoint(endpoint: string): void {
+  /**
+   * One SSRF policy for every provider endpoint: HTTP(S) only, no inline
+   * credentials, and literal-IP hosts must not be local/link-local/reserved.
+   * Bark additionally requires the device key in the path. Resolved targets
+   * are re-checked at send time by resolveNotificationTarget.
+   */
+  private validateNotificationEndpoint(provider: NotificationProvider, endpoint: string): void {
+    const code = provider === "webhook" ? "invalid_webhook_endpoint" : "invalid_bark_endpoint";
     let url: URL;
-    try { url = new URL(endpoint); } catch { throw new CoreError("invalid_bark_endpoint", 400, "Bark Token 地址不是有效 URL。"); }
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname === "/") {
-      throw new CoreError("invalid_bark_endpoint", 400, "Bark Token 地址必须是包含 Device Key 的 HTTP(S) URL。");
+    try { url = new URL(endpoint); } catch { throw new CoreError(code, 400, `${provider === "webhook" ? "Webhook" : "Bark"} 地址不是有效 URL。`); }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || (provider === "bark" && url.pathname === "/")) {
+      throw new CoreError(
+        code,
+        400,
+        provider === "bark" ? "Bark Token 地址必须是包含 Device Key 的 HTTP(S) URL。" : "Webhook 地址必须是有效的 HTTP(S) URL。",
+      );
     }
     if (isIP(url.hostname) && isForbiddenNotificationAddress(url.hostname)) {
-      throw new CoreError("invalid_bark_endpoint", 400, "Bark Token 地址不能指向本机、链路本地或保留地址。");
+      throw new CoreError(code, 400, `${provider === "webhook" ? "Webhook" : "Bark"} 地址不能指向本机、链路本地或保留地址。`);
     }
   }
 

@@ -15,7 +15,10 @@ export type ConsoleEventType =
   | "scheduled-job-recovery"
   | "engine-restart"
   | "unauthorized-ban"
-  | "daily-digest";
+  | "daily-digest"
+  | "profile-changed"
+  | "update-available"
+  | "traffic-threshold";
 
 export interface ConsoleEvent {
   type: ConsoleEventType;

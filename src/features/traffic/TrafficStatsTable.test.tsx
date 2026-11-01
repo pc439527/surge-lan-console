@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { formatBytes } from "@/lib/format";
+import { aggregateConnectorStats } from "./connector-stats";
 import { TrafficStatsTable, type TrafficStatsRow } from "./TrafficStatsTable";
 
 const ROWS: TrafficStatsRow[] = [
@@ -144,5 +145,112 @@ describe("TrafficStatsTable", () => {
     );
     const connTh = conn.querySelector("th");
     expect(connTh?.getAttribute("style")).toContain("min-width: 240px");
+  });
+});
+
+describe("TrafficStatsTable · connection quality (B1)", () => {
+  // Weighted retransmit ratio: (9 + 3) / (900 + 100) = 1.2%; mean srtt = 50ms.
+  const STATS_ROW: TrafficStatsRow = {
+    name: "HK 01",
+    out: 100,
+    in: 200,
+    outCurrentSpeed: 1,
+    inCurrentSpeed: 2,
+    outMaxSpeed: 3,
+    inMaxSpeed: 4,
+    statistics: [
+      { rttcur: 38, rttvar: 8, srtt: 40, txpackets: 900, txretransmitpackets: 9 },
+      { rttcur: 55, rttvar: 12, srtt: 60, txpackets: 100, txretransmitpackets: 3 },
+    ],
+  };
+
+  it("aggregates multi-remote statistics: mean srtt/rttvar and packet-weighted retransmit ratio", () => {
+    const quality = aggregateConnectorStats(STATS_ROW.statistics);
+    expect(quality.srtt).toBe(50);
+    expect(quality.rttvar).toBe(10);
+    expect(quality.retransmitRatio).toBeCloseTo(0.012, 6);
+  });
+
+  it("returns undefined quality without statistics or when no packets were sent", () => {
+    expect(aggregateConnectorStats(undefined)).toEqual({
+      srtt: undefined,
+      rttvar: undefined,
+      retransmitRatio: undefined,
+    });
+    expect(aggregateConnectorStats([]).srtt).toBeUndefined();
+    const idle = aggregateConnectorStats([
+      { rttcur: 40, rttvar: 8, srtt: 40, txpackets: 0, txretransmitpackets: 0 },
+    ]);
+    expect(idle.srtt).toBe(40);
+    expect(idle.retransmitRatio).toBeUndefined();
+  });
+
+  it("renders 平均 RTT / RTT 抖动 / 重传率 columns for connectors", () => {
+    render(<TrafficStatsTable kind="connector" rows={[STATS_ROW]} emptyMessage="无数据" />);
+    const table = getTable();
+    expect(table.getByText("平均 RTT")).toBeInTheDocument();
+    expect(table.getByText("RTT 抖动")).toBeInTheDocument();
+    expect(table.getByText("重传率")).toBeInTheDocument();
+    expect(table.getByText("50ms")).toBeInTheDocument();
+    expect(table.getByText("10ms")).toBeInTheDocument();
+    expect(table.getByText("1.2%")).toBeInTheDocument();
+  });
+
+  it("shows — for connectors without statistics and for idle retransmit counters", () => {
+    // Statistics present but nothing sent: RTT renders, retransmit falls back to —.
+    const idleRow: TrafficStatsRow = {
+      ...LONG_NAME_ROW,
+      statistics: [{ rttcur: 14, rttvar: 4, srtt: 18, txpackets: 0, txretransmitpackets: 0 }],
+    };
+    render(
+      <TrafficStatsTable
+        kind="connector"
+        rows={[STATS_ROW, ROWS[2], idleRow]}
+        emptyMessage="无数据"
+      />,
+    );
+    const table = getTable();
+    // utun3 has no statistics at all → three dash cells (RTT / jitter / retransmit).
+    const bare = table.getByText("utun3").closest("tr")!;
+    expect((bare.textContent?.match(/—/g) ?? []).length).toBe(3);
+    const idle = table.getByTitle(LONG_NAME).closest("tr")!;
+    expect(idle.textContent).toContain("18ms");
+    expect(idle.textContent).toContain("—");
+  });
+
+  it("does not render quality columns for interfaces", () => {
+    render(<TrafficStatsTable kind="interface" rows={[ROWS[0]]} emptyMessage="无数据" />);
+    const table = getTable();
+    expect(table.queryByText("平均 RTT")).not.toBeInTheDocument();
+    expect(table.queryByText("重传率")).not.toBeInTheDocument();
+  });
+
+  it("mirrors 平均 RTT / 重传率 into the mobile card", () => {
+    render(<TrafficStatsTable kind="connector" rows={[STATS_ROW]} emptyMessage="无数据" />);
+    // Both the desktop table and the md:hidden card render the two figures.
+    expect(screen.getAllByText("50ms").length).toBe(2);
+    expect(screen.getAllByText("1.2%").length).toBe(2);
+  });
+
+  it("sorts connectors by 平均 RTT with statistics-less rows last (desc)", async () => {
+    const user = userEvent.setup();
+    const highRttRow: TrafficStatsRow = {
+      ...LONG_NAME_ROW,
+      statistics: [{ rttcur: 190, rttvar: 30, srtt: 200, txpackets: 500, txretransmitpackets: 5 }],
+    };
+    render(
+      <TrafficStatsTable
+        kind="connector"
+        rows={[STATS_ROW, ROWS[2], highRttRow]}
+        emptyMessage="无数据"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /平均 RTT/ }));
+    const order = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByText(/./)[0].textContent);
+    // 200ms > 50ms > no statistics (-1 sentinel)
+    expect(order).toEqual([LONG_NAME, "HK 01", "utun3"]);
   });
 });

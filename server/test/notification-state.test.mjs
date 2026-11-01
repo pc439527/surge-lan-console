@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { AppDatabase } from "../dist/database.js";
+import { CoreError } from "../dist/errors.js";
 import { EventBus } from "../dist/event-bus.js";
 import { isForbiddenNotificationAddress, NotificationService } from "../dist/notification-service.js";
 import { RuntimeVault } from "../dist/runtime-vault.js";
@@ -291,5 +292,79 @@ test("P0: stateless cooldown still throttles repeated occurrences", async () => 
     assert.equal(rows[1]?.error_message, "cooldown");
   } finally {
     h.close();
+  }
+});
+
+// ── Dispatch resilience: async listener failures must never crash Core ──────
+
+test("a rejected async dispatch does not escape publish() and is logged generically", async () => {
+  const db = new AppDatabase(":memory:");
+  const vault = new SecretVault(db);
+  const runtime = new RuntimeVault();
+  const bus = new EventBus();
+  const key = Buffer.alloc(32, 7);
+  runtime.unlock(key);
+  const service = new NotificationService(db, vault, runtime, bus);
+  const originalConsoleError = console.error;
+  const logged = [];
+  console.error = (...args) => { logged.push(args.join(" ")); };
+  try {
+    // Simulate the DB disappearing (post-restore shutdown) while the listener
+    // is subscribed: handleEvent rejects, but publish() must stay synchronous
+    // and the rejection must be contained.
+    db.close();
+    assert.doesNotThrow(() => bus.publish({
+      type: "device-offline",
+      fingerprint: "device:closed-db",
+      title: "offline",
+      body: "offline body",
+      severity: "error",
+    }));
+    await sleep(30);
+    assert.ok(
+      logged.some((line) => line.includes("notification dispatch failed")),
+      "a generic failure must be logged without leaking event payload",
+    );
+  } finally {
+    console.error = originalConsoleError;
+    service.close();
+    runtime.lock();
+    key.fill(0);
+  }
+});
+
+test("vault-locked dispatch degrades to a recorded failed delivery instead of a crash", async () => {
+  const db = new AppDatabase(":memory:");
+  const vault = new SecretVault(db);
+  const bus = new EventBus();
+  const key = Buffer.alloc(32, 7);
+  // Lock lands between the isUnlocked() check and getKey(): dispatch must
+  // record an error row, not escape as an unhandled rejection.
+  const lockedVault = {
+    isUnlocked: () => true,
+    getKey: () => { throw new CoreError("vault_locked", 423, "本地数据保险库已锁定，请先解锁控制台。"); },
+  };
+  const service = new NotificationService(db, vault, lockedVault, bus);
+  try {
+    const channel = service.saveChannel({ name: "Bark", endpoint: "http://192.0.2.10:9/device-key" }, key);
+    assert.doesNotThrow(() => bus.publish({
+      type: "device-offline",
+      fingerprint: "device:test",
+      title: "offline",
+      body: "offline body",
+      severity: "error",
+    }));
+    await sleep(30);
+    const rows = db.queryAll(
+      "SELECT status, error_message FROM notification_history WHERE channel_id = ?",
+      channel.id,
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "error");
+    assert.match(rows[0].error_message, /保险库/);
+  } finally {
+    service.close();
+    key.fill(0);
+    db.close();
   }
 });

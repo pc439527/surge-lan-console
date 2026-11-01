@@ -4,6 +4,7 @@ import { LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { useThemeSync } from "@/lib/theme";
+import { formatRate } from "@/lib/format";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -77,6 +78,8 @@ export function TrafficChart({ series, height }: TrafficChartProps) {
         backgroundColor: "var(--glass)",
         borderColor: "var(--glass-border)",
         textStyle: { color: "var(--text-primary)", fontSize: 12 },
+        // Series values are bytes/s rates — humanize instead of raw counters.
+        valueFormatter: (value: unknown) => formatRate(Number(value)),
       },
       grid: { left: 8, right: 8, top: 24, bottom: 8, containLabel: true },
       xAxis: {
@@ -94,7 +97,7 @@ export function TrafficChart({ series, height }: TrafficChartProps) {
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: axisColor, fontSize: 11 },
+        axisLabel: { color: axisColor, fontSize: 11, formatter: (value: number) => formatRate(value) },
         splitLine: { lineStyle: { color: splitColor } },
       },
       series: [

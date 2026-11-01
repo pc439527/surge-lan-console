@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Gauge, Loader2, RefreshCw, Search, Zap } from "lucide-react";
+import { Download, Gauge, History, Loader2, RefreshCw, Search, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -13,8 +13,10 @@ import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { usePolicyGroupsQuery, usePolicyTestResultsQuery, useTestAllGroupsMutation } from "@/features/policies/policies-queries";
 import { coreApi, type HealthAnalyticsRange, type PolicyHealthCollectorStatus } from "@/lib/core-api";
+import { downloadCsv } from "@/lib/export";
 import { cn } from "@/lib/cn";
 import { NodeLatencyBadge } from "./NodeLatencyBadge";
+import { NodeLatencyHistoryDrawer } from "./NodeLatencyHistoryDrawer";
 import { dedupeNodeQualities, nodeQuality, rankNodes } from "./node-quality";
 
 type NodeFilter = "all" | "tested" | "untested" | "unreachable";
@@ -27,6 +29,8 @@ export function NodeQualityPage() {
   const [historyRange, setHistoryRange] = useState<HealthAnalyticsRange>("24h");
   const [filter, setFilter] = useState<NodeFilter>("all");
   const [search, setSearch] = useState("");
+  // Per-node latency drilldown (drawer); null = closed.
+  const [historyNode, setHistoryNode] = useState<string | null>(null);
   const history = useQuery({
     queryKey: ["core", "analytics", "policy-health", connectionId, historyRange],
     queryFn: () => coreApi.getPolicyHealthAnalytics(connectionId!, historyRange),
@@ -71,6 +75,34 @@ export function NodeQualityPage() {
         .some((value) => value.toLowerCase().includes(q));
     });
   }, [filter, rows, search]);
+
+  // Collector samples joined by node name for the CSV export (P50/P95/可用率).
+  const historyByNode = useMemo(
+    () => new Map((history.data?.nodes ?? []).map((node) => [node.name, node])),
+    [history.data],
+  );
+
+  const exportNodes = () => {
+    if (!filteredRows.length) return;
+    // Exports the filtered real-time ranking in its display order (sorting is
+    // rank-based, see rankNodes); collector figures join by node name when present.
+    downloadCsv(
+      `node-quality-${new Date().toISOString().slice(0, 10)}.csv`,
+      ["节点", "所属策略组", "当前延迟ms", "P50ms", "P95ms", "可用率%", "评分"],
+      filteredRows.map((row) => {
+        const stats = historyByNode.get(row.name);
+        return [
+          row.name,
+          row.groups.join(" · "),
+          row.latencyMs === null ? null : Math.round(row.latencyMs),
+          stats?.p50Ms == null ? null : Math.round(stats.p50Ms),
+          stats?.p95Ms == null ? null : Math.round(stats.p95Ms),
+          stats ? Number(stats.availabilityPercent.toFixed(1)) : null,
+          row.score,
+        ];
+      }),
+    );
+  };
 
   if (!client) return <NoClientNotice page="Node Quality" />;
   if (groups.isLoading) return <div className="space-y-4"><Skeleton className="h-24 w-full" /><Skeleton className="h-64 w-full" /></div>;
@@ -176,7 +208,7 @@ export function NodeQualityPage() {
           ) : (
             <>
               <div className="hidden max-h-[480px] overflow-y-auto overflow-x-auto md:block">
-                <table className="w-full min-w-[820px] border-collapse">
+                <table className="w-full min-w-[880px] border-collapse">
                   <thead className="sticky top-0 z-[1] bg-surface-panel/95">
                     <tr className="border-b border-border text-left text-xs text-text-tertiary">
                       <th className="px-5 py-3 font-medium">节点</th>
@@ -185,7 +217,8 @@ export function NodeQualityPage() {
                       <th className="px-3 py-3 font-medium">P95</th>
                       <th className="px-3 py-3 font-medium">可用率</th>
                       <th className="px-3 py-3 font-medium">采样</th>
-                      <th className="px-5 py-3 text-right font-medium">最近状态</th>
+                      <th className="px-3 py-3 font-medium">最近状态</th>
+                      <th className="px-5 py-3 text-right font-medium">延迟历史</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -197,7 +230,12 @@ export function NodeQualityPage() {
                         <td className="px-3 py-3 font-mono tabular-nums text-text-secondary">{node.p95Ms === null ? "—" : `${Math.round(node.p95Ms)}ms`}</td>
                         <td className="px-3 py-3"><AvailabilityBadge value={node.availabilityPercent} /></td>
                         <td className="px-3 py-3 font-mono tabular-nums text-text-tertiary">{node.reachableCount}/{node.sampleCount}</td>
-                        <td className="px-5 py-3 text-right"><NodeLatencyBadge latency={node.lastLatencyMs} reachable={node.lastReachable} /></td>
+                        <td className="px-3 py-3"><NodeLatencyBadge latency={node.lastLatencyMs} reachable={node.lastReachable} /></td>
+                        <td className="px-5 py-3 text-right">
+                          <Button size="sm" variant="ghost" aria-label={`查看 ${node.name} 延迟历史`} onClick={() => setHistoryNode(node.name)}>
+                            <History className="h-3.5 w-3.5" />趋势
+                          </Button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -219,6 +257,9 @@ export function NodeQualityPage() {
                       <MiniMetric label="可用率" value={`${node.availabilityPercent.toFixed(1)}%`} />
                       <MiniMetric label="采样" value={`${node.reachableCount}/${node.sampleCount}`} />
                     </div>
+                    <Button size="sm" variant="ghost" className="mt-3 w-full" aria-label={`查看 ${node.name} 延迟历史`} onClick={() => setHistoryNode(node.name)}>
+                      <History className="h-3.5 w-3.5" />延迟历史
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -237,7 +278,12 @@ export function NodeQualityPage() {
                 <CardTitle>实时节点排名</CardTitle>
                 <p className="mt-1 text-xs text-text-tertiary">按当前测速结果排序；所属多个策略组时合并展示，重复测速结果取中位延迟。</p>
               </div>
-              <span className="text-xs text-text-tertiary">显示 {filteredRows.length} / {rows.length} 个唯一节点</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-text-tertiary">显示 {filteredRows.length} / {rows.length} 个唯一节点</span>
+                <Button size="sm" variant="ghost" aria-label="导出节点质量 CSV" disabled={!filteredRows.length} onClick={exportNodes}>
+                  <Download className="h-3.5 w-3.5" />导出 CSV
+                </Button>
+              </div>
             </div>
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex flex-wrap gap-2">
@@ -336,6 +382,13 @@ export function NodeQualityPage() {
           </CardContent>
         </Card>
       )}
+
+      <NodeLatencyHistoryDrawer
+        connectionId={connectionId}
+        node={historyNode}
+        open={historyNode !== null}
+        onOpenChange={(open) => { if (!open) setHistoryNode(null); }}
+      />
     </div>
   );
 }

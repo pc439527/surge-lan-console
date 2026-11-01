@@ -74,6 +74,28 @@ test("traffic analytics API requires session and validates ranges", async () => 
       points: [],
     });
 
+    const longRange = await fetch(
+      `${core.baseUrl}/api/analytics/traffic?connectionId=${encodeURIComponent(connection.id)}&range=90d`,
+      { headers: { cookie } },
+    );
+    assert.equal(longRange.status, 200);
+    assert.deepEqual(await longRange.json(), {
+      connectionId: connection.id,
+      range: "90d",
+      points: [],
+    });
+
+    const yearRange = await fetch(
+      `${core.baseUrl}/api/analytics/traffic?connectionId=${encodeURIComponent(connection.id)}&range=365d`,
+      { headers: { cookie } },
+    );
+    assert.equal(yearRange.status, 200);
+    assert.deepEqual(await yearRange.json(), {
+      connectionId: connection.id,
+      range: "365d",
+      points: [],
+    });
+
     const invalidRange = await fetch(
       `${core.baseUrl}/api/analytics/traffic?connectionId=${encodeURIComponent(connection.id)}&range=1y`,
       { headers: { cookie } },

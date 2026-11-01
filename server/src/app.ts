@@ -1,12 +1,15 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { pipeline } from "node:stream/promises";
 import { BackupService } from "./backup-service.js";
 import { AppDatabase } from "./database.js";
+import { UnlockRateLimiter } from "./unlock-rate-limiter.js";
 import { AuthError, AuthService } from "./auth-service.js";
 import { ConnectionService, type ConnectionInput } from "./connection-service.js";
 import { ErrorAnalyticsService } from "./error-analytics.js";
 import { EventBus } from "./event-bus.js";
 import { CoreError } from "./errors.js";
+import { EventsHistoryService } from "./events-history.js";
 import { HealthAnalyticsService, type HealthRange } from "./health-analytics.js";
 import { NotificationService } from "./notification-service.js";
 import { PolicyTrafficAnalyticsService } from "./policy-traffic-analytics.js";
@@ -17,9 +20,12 @@ import { RuntimeVault } from "./runtime-vault.js";
 import { SchedulerService } from "./scheduler-service.js";
 import { SecretVault } from "./secret-vault.js";
 import { SessionStore, type SessionInfo } from "./session-store.js";
+import { McpService } from "./mcp-service.js";
 import { SurgeTransport } from "./surge-transport.js";
 import { TrafficAnalyticsService, type TrafficRange } from "./traffic-analytics.js";
+import { TrafficThresholdService, parseTrafficThresholdInput } from "./traffic-threshold.js";
 import { UpdateCheckService, type UpdateCheckConfig } from "./update-check-service.js";
+import { queryNodeLatencyHistory } from "./node-quality-collector.js";
 
 const SESSION_COOKIE = "slc_session";
 const MAX_JSON_BODY_BYTES = 256 * 1024;
@@ -28,38 +34,12 @@ interface CoreAppOptions {
   databasePath: string;
   sessionIdleMs: number;
   sessionAbsoluteMs: number;
+  /** Defense-in-depth against DNS rebinding (SLC_ALLOWED_HOST). Empty = no Host filtering. */
+  allowedHosts?: string[];
   now?: () => number;
   onRestartRequested?: (restoreSucceeded: boolean) => void;
   updateCheck?: UpdateCheckConfig;
 }
-interface AttemptBucket { failures: number; windowStartedAt: number; blockedUntil: number }
-
-/**
- * PIN 空间只有 10^4，必须防在线枚举：同源 60s 滚动窗口内失败达到 5 次即进入
- * 封禁，封禁时长按 5 → 10 → 20 → 30 分钟递增；输入正确 PIN 后清零。
- */
-class UnlockRateLimiter {
-  private readonly buckets = new Map<string, AttemptBucket>();
-  constructor(private readonly now: () => number) {}
-  retryAfterSeconds(key: string): number {
-    const bucket = this.buckets.get(key); if (!bucket) return 0;
-    const remaining = bucket.blockedUntil - this.now(); return remaining > 0 ? Math.ceil(remaining / 1000) : 0;
-  }
-  failure(key: string): void {
-    const now = this.now(); const previous = this.buckets.get(key);
-    const bucket = previous && now - previous.windowStartedAt <= 60_000
-      ? previous
-      : { failures: 0, windowStartedAt: now, blockedUntil: 0 };
-    bucket.failures += 1; bucket.windowStartedAt = now;
-    if (bucket.failures >= 5) {
-      const tier = Math.floor(bucket.failures / 5) - 1;
-      bucket.blockedUntil = now + Math.min(30 * 60_000, 5 * 60_000 * (2 ** tier));
-    }
-    this.buckets.set(key, bucket);
-  }
-  success(key: string): void { this.buckets.delete(key); }
-}
-
 function sendJson(response: ServerResponse, statusCode: number, body: unknown): void {
   response.statusCode = statusCode;
   response.setHeader("Content-Type", "application/json; charset=utf-8"); response.setHeader("Cache-Control", "no-store");
@@ -114,6 +94,17 @@ function ensureOrigin(request: IncomingMessage): void {
     throw new CoreError("origin_rejected", 403, "请求来源校验失败。");
   }
 }
+// ensureOrigin cannot stop DNS rebinding: a rebound Origin equals the attacker
+// Host and passes. When SLC_ALLOWED_HOST is configured, every request (any
+// method) whose Host header is not on the list is rejected before anything
+// else runs. Unset keeps the previous behavior.
+function ensureAllowedHost(request: IncomingMessage, allowedHosts: string[]): void {
+  if (allowedHosts.length === 0) return;
+  const host = request.headers.host;
+  if (!host || !allowedHosts.includes(host.trim().toLowerCase())) {
+    throw new CoreError("host_not_allowed", 403, "请求 Host 不在允许列表中。");
+  }
+}
 function decodedPathSegment(value: string): string {
   try { return decodeURIComponent(value); }
   catch { throw new CoreError("invalid_path", 400, "请求路径编码无效。"); }
@@ -126,8 +117,8 @@ function asConnectionInput(body: Record<string, unknown>): ConnectionInput {
 }
 function trafficRange(value: string | null): TrafficRange {
   if (value === null || value === "24h") return "24h";
-  if (value === "7d" || value === "30d") return value;
-  throw new CoreError("invalid_analytics_range", 400, "Traffic Analytics range 仅支持 24h、7d 或 30d。");
+  if (value === "7d" || value === "30d" || value === "90d" || value === "365d") return value;
+  throw new CoreError("invalid_analytics_range", 400, "Traffic Analytics range 仅支持 24h、7d、30d、90d 或 365d。");
 }
 function healthRange(value: string | null): HealthRange {
   if (value === null || value === "24h") return "24h";
@@ -137,20 +128,24 @@ function healthRange(value: string | null): HealthRange {
 
 export function createCoreApp(options: CoreAppOptions) {
   const now = options.now ?? (() => Date.now()); const database = new AppDatabase(options.databasePath);
+  const allowedHosts = (options.allowedHosts ?? []).map((value) => value.trim().toLowerCase()).filter(Boolean);
   const sessions = new SessionStore(options.sessionIdleMs, options.sessionAbsoluteMs, now); const runtimeVault = new RuntimeVault(); const secretVault = new SecretVault(database);
   const connections = new ConnectionService(database, secretVault); const surge = new SurgeTransport(); const events = new EventBus();
   const notifications = new NotificationService(database, secretVault, runtimeVault, events);
-  const scheduler = new SchedulerService(database, connections, surge, events, runtimeVault);
   const trafficAnalytics = new TrafficAnalyticsService(database, now);
   const policyTrafficAnalytics = new PolicyTrafficAnalyticsService(database, now);
   const healthAnalytics = new HealthAnalyticsService(database, now);
   const errorAnalytics = new ErrorAnalyticsService(database, now);
   const runtimeAnalytics = new RuntimeAnalyticsService(database, now);
+  const eventsHistory = new EventsHistoryService(database);
   const profileHistory = new ProfileHistoryService(database, now);
   const retention = new RetentionService(database, now);
   const updateCheck = new UpdateCheckService(options.updateCheck);
+  const trafficThresholds = new TrafficThresholdService(database, events, now);
   const backups = database.location() ? new BackupService(database) : null;
-  const auth = new AuthService(database, sessions, runtimeVault); const limiter = new UnlockRateLimiter(now); scheduler.start();
+  const auth = new AuthService(database, sessions, runtimeVault); const limiter = new UnlockRateLimiter(now);
+  const scheduler = new SchedulerService(database, connections, surge, events, runtimeVault, updateCheck, trafficThresholds);
+  scheduler.start();
   let runtimeClosed = false;
   let runtimeQuiesced = false;
   let restoreInProgress = false;
@@ -165,26 +160,84 @@ export function createCoreApp(options: CoreAppOptions) {
     if (runtimeClosed) return;
     runtimeClosed = true;
     quiesceRuntime();
-    sessions.clear();
-    runtimeVault.lock();
+    auth.lock();
     database.close();
   };
 
-  const server = createServer(async (request, response) => {
+  const handleRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const method = request.method ?? "GET"; const url = new URL(request.url ?? "/", "http://localhost"); const pathname = url.pathname; const sessionToken = cookieValue(request, SESSION_COOKIE);
     try {
+      ensureAllowedHost(request, allowedHosts);
       ensureOrigin(request);
-      if (method === "GET" && pathname === "/api/health") { sendJson(response, 200, { status: "ok", database: database.quickCheck() ? "ok" : "error", initialized: auth.isInitialized() }); return; }
+      if (method === "GET" && pathname === "/api/health") { sendJson(response, 200, { status: "ok", database: database.ping() ? "ok" : "error", initialized: auth.isInitialized() }); return; }
       if (method === "GET" && pathname === "/api/auth/state") { sendJson(response, 200, auth.state(sessionToken)); return; }
-      if (method === "POST" && pathname === "/api/auth/setup") { const body = await readJson(request); const session = await auth.setup(stringField(body, "password"), stringField(body, "confirmPassword")); setSessionCookie(request, response, session.token, session.expiresAt, now()); sendJson(response, 201, auth.state(session.token)); return; }
+      if (method === "POST" && pathname === "/api/auth/setup") { const body = await readJson(request); const session = await auth.setup(stringField(body, "password"), stringField(body, "confirmPassword"), requestIp(request)); setSessionCookie(request, response, session.token, session.expiresAt, now()); sendJson(response, 201, auth.state(session.token)); return; }
       if (method === "POST" && pathname === "/api/auth/unlock") {
-        const ip = requestIp(request); const retryAfter = limiter.retryAfterSeconds(ip);
-        if (retryAfter > 0) { response.setHeader("Retry-After", retryAfter.toString()); events.publish({ type: "unauthorized-ban", fingerprint: `auth:${ip}`, title: "Unauthorized Ban", body: "PIN 连续错误，当前来源已被临时限速。", severity: "warning" }); throw new AuthError("too_many_attempts", 429, "PIN 错误次数过多，请稍后再试。"); }
-        const body = await readJson(request);
-        try { const session = await auth.unlock(stringField(body, "password")); limiter.success(ip); setSessionCookie(request, response, session.token, session.expiresAt, now()); sendJson(response, 200, auth.state(session.token)); }
-        catch (error) { if (error instanceof AuthError && error.code === "invalid_password") limiter.failure(ip); throw error; } return;
+        const ip = requestIp(request);
+        // Rate-limit admission happens before the body is read so a flood of
+        // unlock requests cannot make Core buffer payloads while blocked.
+        const admission = limiter.acquire(ip);
+        if (!admission.accepted) {
+          response.setHeader("Retry-After", admission.retryAfterSeconds.toString());
+          if (admission.reason === "blocked") events.publish({ type: "unauthorized-ban", fingerprint: `auth:${ip}`, title: "Unauthorized Ban", body: "PIN 连续错误，当前来源已被临时限速。", severity: "warning" });
+          throw new AuthError(admission.reason === "blocked" ? "too_many_attempts" : "unlock_busy", 429, admission.reason === "blocked" ? "PIN 错误次数过多，请稍后再试。" : "正在处理解锁请求，请稍后重试。");
+        }
+        try {
+          const body = await readJson(request);
+          const session = await auth.unlock(stringField(body, "password"), ip);
+          limiter.success(ip);
+          setSessionCookie(request, response, session.token, session.expiresAt, now());
+          sendJson(response, 200, auth.state(session.token));
+        } catch (error) {
+          if (error instanceof AuthError && error.code === "invalid_password") limiter.failure(ip);
+          throw error;
+        } finally {
+          admission.release();
+        }
+        return;
       }
+
+      if (method === "POST" && pathname === "/api/auth/change-password") {
+        const ip = requestIp(request);
+        // Same admission discipline as unlock: the limiter gates before the
+        // body is buffered, and a wrong current PIN consumes one failure.
+        const admission = limiter.acquire(ip);
+        if (!admission.accepted) {
+          response.setHeader("Retry-After", admission.retryAfterSeconds.toString());
+          if (admission.reason === "blocked") events.publish({ type: "unauthorized-ban", fingerprint: `auth:${ip}`, title: "Unauthorized Ban", body: "PIN 连续错误，当前来源已被临时限速。", severity: "warning" });
+          throw new AuthError(admission.reason === "blocked" ? "too_many_attempts" : "unlock_busy", 429, admission.reason === "blocked" ? "PIN 错误次数过多，请稍后再试。" : "正在处理密码修改请求，请稍后重试。");
+        }
+        try {
+          requireSession(sessions, sessionToken);
+          const body = await readJson(request);
+          await auth.changePassword(stringField(body, "currentPassword"), stringField(body, "newPassword"));
+          limiter.success(ip);
+          // The DEK is unchanged, so existing sessions and the runtime lease
+          // stay valid — no cookie rotation needed.
+          sendJson(response, 200, { ok: true });
+        } catch (error) {
+          if (error instanceof AuthError && error.code === "invalid_password") limiter.failure(ip);
+          throw error;
+        } finally {
+          admission.release();
+        }
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/auth/lock") { requireSession(sessions, sessionToken); auth.lock(); clearSessionCookie(request, response); sendJson(response, 200, auth.state(null)); return; }
+
+      if (method === "GET" && pathname === "/api/auth/sessions") { requireSession(sessions, sessionToken); sendJson(response, 200, { sessions: sessions.list(sessionToken) }); return; }
+      const sessionRevokeMatch = pathname.match(/^\/api\/auth\/sessions\/([^/]+)$/);
+      if (method === "DELETE" && sessionRevokeMatch) {
+        requireSession(sessions, sessionToken);
+        const sid = decodedPathSegment(sessionRevokeMatch[1] ?? "");
+        const ownSid = sessions.sidForToken(sessionToken);
+        if (!sessions.revokeBySid(sid)) throw new CoreError("session_not_found", 404, "会话不存在或已失效。");
+        // Revoking the requesting session is an immediate personal lockout.
+        if (ownSid === sid) clearSessionCookie(request, response);
+        sendJson(response, 200, { ok: true });
+        return;
+      }
 
       if (method === "GET" && pathname === "/api/update-check") {
         requireSession(sessions, sessionToken);
@@ -210,11 +263,35 @@ export function createCoreApp(options: CoreAppOptions) {
       if (method === "POST" && connectionTestMatch) { const session = requireSession(sessions, sessionToken); const id = decodedPathSegment(connectionTestMatch[1] ?? ""); sendJson(response, 200, await surge.test(connections.getCredentials(id, session.vaultKey))); return; }
 
       if (method === "GET" && pathname === "/api/notifications/channels") { requireSession(sessions, sessionToken); sendJson(response, 200, notifications.listChannels()); return; }
-      if (method === "POST" && pathname === "/api/notifications/channels") { const session = requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 201, notifications.saveChannel({ name: stringField(body, "name"), endpoint: stringField(body, "endpoint"), enabled: body.enabled !== false }, session.vaultKey)); return; }
+      if (method === "POST" && pathname === "/api/notifications/channels") {
+        const session = requireSession(sessions, sessionToken);
+        const body = await readJson(request);
+        sendJson(response, 201, notifications.saveChannel({
+          name: stringField(body, "name"),
+          endpoint: stringField(body, "endpoint"),
+          provider: typeof body.provider === "string" ? body.provider : undefined,
+          token: typeof body.token === "string" ? body.token : undefined,
+          enabled: body.enabled !== false,
+        }, session.vaultKey));
+        return;
+      }
       const channelMatch = pathname.match(/^\/api\/notifications\/channels\/([^/]+)$/);
       if (channelMatch) {
         const id = decodedPathSegment(channelMatch[1] ?? "");
-        if (method === "PATCH") { const session = requireSession(sessions, sessionToken); const body = await readJson(request); const current = notifications.listChannels().find((channel) => channel.id === id); if (!current) throw new CoreError("channel_not_found", 404, "通知渠道不存在。"); sendJson(response, 200, notifications.saveChannel({ id, name: typeof body.name === "string" ? body.name : current.name, ...(typeof body.endpoint === "string" && body.endpoint.trim() ? { endpoint: body.endpoint } : {}), enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled }, session.vaultKey)); return; }
+        if (method === "PATCH") {
+          const session = requireSession(sessions, sessionToken);
+          const body = await readJson(request);
+          const current = notifications.listChannels().find((channel) => channel.id === id);
+          if (!current) throw new CoreError("channel_not_found", 404, "通知渠道不存在。");
+          sendJson(response, 200, notifications.saveChannel({
+            id,
+            name: typeof body.name === "string" ? body.name : current.name,
+            ...(typeof body.endpoint === "string" && body.endpoint.trim() ? { endpoint: body.endpoint } : {}),
+            ...(typeof body.token === "string" ? { token: body.token } : {}),
+            enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
+          }, session.vaultKey));
+          return;
+        }
         if (method === "DELETE") { requireSession(sessions, sessionToken); notifications.deleteChannel(id); sendJson(response, 200, { deleted: true }); return; }
       }
       const channelTestMatch = pathname.match(/^\/api\/notifications\/channels\/([^/]+)\/test$/);
@@ -222,17 +299,52 @@ export function createCoreApp(options: CoreAppOptions) {
       if (method === "GET" && pathname === "/api/notifications/rules") { requireSession(sessions, sessionToken); sendJson(response, 200, notifications.listRules(url.searchParams.get("channelId") ?? undefined)); return; }
       const ruleMatch = pathname.match(/^\/api\/notifications\/rules\/([^/]+)$/);
       if (method === "PATCH" && ruleMatch) { requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 200, notifications.updateRule(decodedPathSegment(ruleMatch[1] ?? ""), { ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}), ...(typeof body.cooldownSeconds === "number" ? { cooldownSeconds: body.cooldownSeconds } : {}), ...(body.quietStart === null || typeof body.quietStart === "string" ? { quietStart: body.quietStart } : {}), ...(body.quietEnd === null || typeof body.quietEnd === "string" ? { quietEnd: body.quietEnd } : {}), ...(typeof body.timeZone === "string" ? { timeZone: body.timeZone } : {}) })); return; }
-      if (method === "GET" && pathname === "/api/notifications/history") { requireSession(sessions, sessionToken); sendJson(response, 200, notifications.listHistory(Number(url.searchParams.get("limit")) || 100)); return; }
+      if (method === "GET" && pathname === "/api/notifications/history") {
+        requireSession(sessions, sessionToken);
+        sendJson(response, 200, notifications.listHistory({
+          status: url.searchParams.get("status") ?? undefined,
+          eventType: url.searchParams.get("eventType") ?? undefined,
+          limit: url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : undefined,
+        }));
+        return;
+      }
 
       if (method === "GET" && pathname === "/api/automation/jobs") { requireSession(sessions, sessionToken); sendJson(response, 200, scheduler.listJobs()); return; }
       const jobMatch = pathname.match(/^\/api\/automation\/jobs\/([^/]+)$/);
-      if (method === "PATCH" && jobMatch) { requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 200, scheduler.updateJob(decodedPathSegment(jobMatch[1] ?? ""), { ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}), ...(typeof body.intervalSeconds === "number" ? { intervalSeconds: body.intervalSeconds } : {}) })); return; }
+      if (method === "PATCH" && jobMatch) { requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 200, scheduler.updateJob(decodedPathSegment(jobMatch[1] ?? ""), { ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}), ...(typeof body.intervalSeconds === "number" ? { intervalSeconds: body.intervalSeconds } : {}), ...(body.config !== undefined ? { config: body.config } : {}) })); return; }
       const jobRunMatch = pathname.match(/^\/api\/automation\/jobs\/([^/]+)\/run$/);
       if (method === "POST" && jobRunMatch) { requireSession(sessions, sessionToken); sendJson(response, 200, await scheduler.runNow(decodedPathSegment(jobRunMatch[1] ?? ""))); return; }
       if (method === "GET" && pathname === "/api/automation/runs") {
         requireSession(sessions, sessionToken);
         const jobId = url.searchParams.get("jobId")?.trim() || undefined;
         sendJson(response, 200, scheduler.listRuns(Number(url.searchParams.get("limit")) || 100, jobId));
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/traffic-thresholds") {
+        requireSession(sessions, sessionToken);
+        sendJson(response, 200, { thresholds: trafficThresholds.list() });
+        return;
+      }
+      if (method === "PUT" && pathname === "/api/traffic-thresholds") {
+        requireSession(sessions, sessionToken);
+        const body = await readJson(request);
+        const connectionId = stringField(body, "connectionId").trim();
+        if (!connectionId) throw new CoreError("connection_required", 400, "流量阈值需要 connectionId。");
+        connections.get(connectionId);
+        const bytesPerDay = parseTrafficThresholdInput(body.bytesPerDay);
+        trafficThresholds.set(connectionId, bytesPerDay);
+        sendJson(response, 200, { thresholds: trafficThresholds.list() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/node-quality/history") {
+        requireSession(sessions, sessionToken);
+        const connectionId = url.searchParams.get("connectionId")?.trim() ?? "";
+        if (!connectionId) throw new CoreError("connection_required", 400, "Node Quality 历史需要 connectionId。");
+        connections.get(connectionId);
+        const node = url.searchParams.get("node")?.trim() ?? "";
+        sendJson(response, 200, queryNodeLatencyHistory(database, connectionId, node, Number(url.searchParams.get("limit")) || 100));
         return;
       }
 
@@ -250,6 +362,28 @@ export function createCoreApp(options: CoreAppOptions) {
         const settings = retention.resetSettings();
         retention.runNow(now());
         sendJson(response, 200, settings);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/automation/backups/settings") { requireSession(sessions, sessionToken); sendJson(response, 200, requireBackups(backups).getBackupSettings()); return; }
+      if (method === "PUT" && pathname === "/api/automation/backups/settings") { requireSession(sessions, sessionToken); const body = await readJson(request); sendJson(response, 200, requireBackups(backups).updateBackupSettings(body.maxBackups)); return; }
+      const backupDownloadMatch = pathname.match(/^\/api\/automation\/backups\/([^/]+)\/download$/);
+      if (method === "GET" && backupDownloadMatch) {
+        requireSession(sessions, sessionToken);
+        const download = requireBackups(backups).openDownload(decodedPathSegment(backupDownloadMatch[1] ?? ""));
+        response.statusCode = 200;
+        response.setHeader("Content-Type", "application/octet-stream");
+        response.setHeader("Content-Disposition", `attachment; filename="${download.id}"`);
+        response.setHeader("Content-Length", download.sizeBytes.toString());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Cache-Control", "no-store");
+        // Binary payload: never routed through sendJson. Once headers are out,
+        // a mid-stream failure can only be signalled by destroying the socket.
+        void pipeline(download.stream, response).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : "unknown error";
+          console.error(`[core] backup download ${download.id} failed: ${message}`);
+          response.destroy();
+        });
         return;
       }
 
@@ -370,6 +504,23 @@ export function createCoreApp(options: CoreAppOptions) {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/events-history") {
+        requireSession(sessions, sessionToken);
+        const connectionId = url.searchParams.get("connectionId")?.trim() ?? "";
+        if (!connectionId) throw new CoreError("connection_required", 400, "Events History 需要 connectionId。");
+        connections.get(connectionId);
+        sendJson(response, 200, {
+          connectionId,
+          ...eventsHistory.query(connectionId, {
+            level: url.searchParams.get("level"),
+            q: url.searchParams.get("q"),
+            limit: url.searchParams.get("limit"),
+            cursor: url.searchParams.get("cursor"),
+          }),
+        });
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/profile-history") {
         requireSession(sessions, sessionToken);
         const connectionId = url.searchParams.get("connectionId")?.trim() ?? "";
@@ -408,14 +559,44 @@ export function createCoreApp(options: CoreAppOptions) {
         return;
       }
 
+      const mcpMatch = pathname.match(/^\/api\/connections\/([^/]+)\/mcp\/(inspect|call)$/);
+      if (method === "POST" && mcpMatch) {
+        const session = requireSession(sessions, sessionToken);
+        const credentials = connections.getCredentials(decodedPathSegment(mcpMatch[1] ?? ""), session.vaultKey);
+        const mcp = new McpService(surge);
+        const body = await readJson(request);
+        const result = mcpMatch[2] === "inspect" ? await mcp.inspect(credentials) : await mcp.call(credentials, stringField(body, "name"), body.arguments);
+        sendJson(response, 200, result); return;
+      }
+
       const proxyMatch = pathname.match(/^\/api\/surge\/([^/]+)(\/v1(?:\/.*)?)$/);
-      if (proxyMatch) { const session = requireSession(sessions, sessionToken); const id = decodedPathSegment(proxyMatch[1] ?? ""); const apiPath = `${proxyMatch[2] ?? "/v1"}${url.search}`; const body = method === "GET" || method === "HEAD" ? null : await readBuffer(request, MAX_PROXY_BODY_BYTES); const result = await surge.request(connections.getCredentials(id, session.vaultKey), method, apiPath, body && body.length > 0 ? body : null, { accept: typeof request.headers.accept === "string" ? request.headers.accept : undefined, contentType: typeof request.headers["content-type"] === "string" ? request.headers["content-type"] : undefined }); response.statusCode = result.statusCode; response.setHeader("Cache-Control", "no-store"); response.setHeader("X-Content-Type-Options", "nosniff"); if (result.contentType) response.setHeader("Content-Type", result.contentType); response.end(result.body); return; }
+      // /v1/* bodies are consumed as JSON by the web client, so the upstream
+      // Content-Type is never forwarded: a hijacked device must not be able to
+      // serve text/html (or any other active content) on the console origin.
+      if (proxyMatch) { const session = requireSession(sessions, sessionToken); const id = decodedPathSegment(proxyMatch[1] ?? ""); const apiPath = `${proxyMatch[2] ?? "/v1"}${url.search}`; const body = method === "GET" || method === "HEAD" ? null : await readBuffer(request, MAX_PROXY_BODY_BYTES); const result = await surge.request(connections.getCredentials(id, session.vaultKey), method, apiPath, body && body.length > 0 ? body : null, { accept: typeof request.headers.accept === "string" ? request.headers.accept : undefined, contentType: typeof request.headers["content-type"] === "string" ? request.headers["content-type"] : undefined }); response.statusCode = result.statusCode; response.setHeader("Content-Type", "application/json; charset=utf-8"); response.setHeader("Cache-Control", "no-store"); response.setHeader("X-Content-Type-Options", "nosniff"); response.end(result.body); return; }
 
       sendJson(response, 404, { error: { code: "not_found", message: "API endpoint not found." } });
     } catch (error) {
+      // Once headers are out (or the response already ended) the error can no
+      // longer be reported as JSON; destroying the socket is the only safe
+      // signal left, and sendJson itself would throw ERR_HTTP_HEADERS_SENT.
+      if (response.headersSent || response.writableEnded) { response.destroy(); return; }
       if (error instanceof CoreError) { sendJson(response, error.statusCode, { error: { code: error.code, message: error.message.trim() } }); return; }
       const message = error instanceof Error ? error.message : "unknown error"; console.error(`[core] ${method} ${pathname} failed: ${message}`); sendJson(response, 500, { error: { code: "internal_error", message: "Core 服务发生内部错误。" } });
     }
+  };
+
+  const server = createServer((request, response) => {
+    // Last-resort guard: nothing may escape the request handler as an
+    // unhandled rejection (Node 22 crashes Core on those). Any escape is
+    // logged and the socket destroyed.
+    handleRequest(request, response).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : "unknown error";
+      console.error(`[core] ${request.method} ${request.url} handler escaped: ${message}`);
+      if (response.headersSent || response.writableEnded) { response.destroy(); return; }
+      try { sendJson(response, 500, { error: { code: "internal_error", message: "Core 服务发生内部错误。" } }); }
+      catch { response.destroy(); }
+    });
   });
 
   server.on("close", closeRuntime);

@@ -1,0 +1,9 @@
+{
+  "isError": false,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"sections\":[{\"section\":\"可用网络接口\",\"lines\":[{\"title\":\"en0\",\"content\":\"IPv4 Address: 192.0.2.31\\nIPv6 Address: 2001:db8::31\\nMTU: 1500\"},{\"title\":\"pdp_ip0\",\"content\":\"IPv4 Address: 192.0.2.22\\nMTU: 1450\"}]},{\"section\":\"网络配置\",\"lines\":[{\"title\":\"主网络接口类型\",\"content\":\"Wi-Fi\"},{\"title\":\"主 IPv4 网络接口\",\"content\":\"en0\"},{\"title\":\"主 IPv4 地址\",\"content\":\"192.0.2.31\"},{\"title\":\"默认 IPv4 路由器\",\"content\":\"192.0.2.1\",\"type\":1001},{\"title\":\"主 IPv6 地址\",\"content\":\"2001:db8::31\"}]},{\"section\":\"网络指标\",\"lines\":[{\"title\":\"外部 IPv4 地址\",\"content\":\"不适用\",\"type\":1004},{\"title\":\"IPv4 NAT 类型\",\"content\":\"不适用\",\"type\":1005},{\"title\":\"下载带宽\",\"content\":\"不适用\",\"type\":1010},{\"title\":\"上传带宽\",\"content\":\"不适用\",\"type\":1011}]},{\"section\":\"蜂窝网络\",\"lines\":[{\"title\":\"蜂窝数据接口\",\"content\":\"pdp_ip0\"},{\"title\":\"无线电接入技术\",\"content\":\"NR\"}]},{\"section\":\"Wi-Fi\",\"lines\":[{\"title\":\"SSID\",\"content\":\"Example Wi-Fi\"},{\"title\":\"BSSID\",\"content\":\"00:00:00:00:00:00\"}]},{\"section\":\"DNS 设置\",\"lines\":[{\"title\":\"生效的 DNS 服务器\",\"content\":\"192.0.2.53\",\"type\":1002},{\"title\":\"生效的加密 DNS 服务器\",\"content\":\"https://dns.example/dns-query\",\"type\":1003}]},{\"section\":\"子网设置\",\"lines\":[{\"title\":\"蜂窝回退\",\"content\":\"关闭\"}]}],\"canTestDNS\":1,\"network\":{\"ipv6\":true,\"interface\":\"en0\",\"ipv4-router\":\"192.0.2.1\",\"ipv4-address\":\"192.0.2.31\",\"ipv4\":true,\"ssid\":\"Example Wi-Fi\",\"type\":\"wifi\",\"encrypted-dns\":1},\"canPingRouter\":true,\"canTestEncryptDNS\":1}"
+    }
+  ]
+}

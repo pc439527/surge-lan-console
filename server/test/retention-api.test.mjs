@@ -60,6 +60,7 @@ test("retention settings API requires auth, validates bounds, persists updates, 
       trafficHourlyDays: 365,
       jobRunsDays: 30,
       notificationHistoryDays: 90,
+      profileSnapshotsDays: 365,
     });
 
     const updated = await fetch(`${core.baseUrl}/api/settings/retention`, {

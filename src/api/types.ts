@@ -57,6 +57,7 @@ export interface TrafficSummary {
  * GET /v1/policies -> { "policy-groups": string[], proxies: string[] }
  */
 export interface Policies {
+  "external-policies"?: Array<{ name: string; group: string; identifier: string }>;
   "policy-groups": string[];
   proxies: string[];
 }
@@ -160,6 +161,19 @@ export interface RequestItem {
    * Surge/Apple TV field never gets silently dropped by the Zod parse.
    */
   raw?: unknown;
+}
+
+/**
+ * GET /v1/geoip?ip=… — documented but not fixture-verified; only the fields
+ * the request drawer renders are modelled, unknown extras survive the parse.
+ */
+export interface GeoIpInfo {
+  country?: string;
+  iso?: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  [key: string]: unknown;
 }
 
 /**

@@ -54,6 +54,7 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     title: "Surge",
     items: [
+      { to: "/gateway-devices", label: "网关设备", icon: Network },
       { to: "/modules", label: "模块", icon: Plug, feature: "modules" },
       { to: "/scripts", label: "脚本", icon: Code2, feature: "scripts" },
       { to: "/configuration", label: "配置", icon: ScrollText },

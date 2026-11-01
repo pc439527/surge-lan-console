@@ -1,7 +1,7 @@
 import type { AppDatabase } from "./database.js";
 import { CoreError } from "./errors.js";
 
-export type TrafficRange = "24h" | "7d" | "30d";
+export type TrafficRange = "24h" | "7d" | "30d" | "90d" | "365d";
 
 export interface TrafficSnapshot {
   uploadRate: number;
@@ -43,10 +43,13 @@ export interface TrafficRollupPoint {
 
 const FIVE_MINUTES = 300;
 const ONE_HOUR = 3600;
+const ONE_DAY = 86_400;
 const RANGES: Record<TrafficRange, { ageMs: number; bucketSeconds: number }> = {
   "24h": { ageMs: 24 * 60 * 60 * 1000, bucketSeconds: FIVE_MINUTES },
   "7d": { ageMs: 7 * 24 * 60 * 60 * 1000, bucketSeconds: ONE_HOUR },
   "30d": { ageMs: 30 * 24 * 60 * 60 * 1000, bucketSeconds: ONE_HOUR },
+  "90d": { ageMs: 90 * 24 * 60 * 60 * 1000, bucketSeconds: ONE_DAY },
+  "365d": { ageMs: 365 * 24 * 60 * 60 * 1000, bucketSeconds: ONE_DAY },
 };
 
 export class TrafficAnalyticsService {
@@ -72,6 +75,8 @@ export class TrafficAnalyticsService {
   query(connectionId: string, range: TrafficRange): TrafficRollupPoint[] {
     const config = RANGES[range];
     const since = new Date(this.now() - config.ageMs).toISOString();
+    // Daily buckets are never stored: aggregate the hourly rollups instead.
+    if (config.bucketSeconds === ONE_DAY) return this.queryDaily(connectionId, since);
     return this.database.queryAll<RollupRow>(`
       SELECT bucket_seconds, bucket_start, sample_count,
              avg_upload_rate, avg_download_rate,
@@ -91,6 +96,45 @@ export class TrafficAnalyticsService {
       uploadBytesDelta: row.upload_bytes_delta,
       downloadBytesDelta: row.download_bytes_delta,
     }));
+  }
+
+  private queryDaily(connectionId: string, since: string): TrafficRollupPoint[] {
+    const rows = this.database.queryAll<RollupRow>(`
+      SELECT bucket_seconds, bucket_start, sample_count,
+             avg_upload_rate, avg_download_rate,
+             max_upload_rate, max_download_rate,
+             upload_bytes_delta, download_bytes_delta
+      FROM traffic_rollups
+      WHERE connection_id = ? AND bucket_seconds = ? AND bucket_start >= ?
+      ORDER BY bucket_start ASC
+    `, connectionId, ONE_HOUR, since);
+
+    const days = new Map<string, TrafficRollupPoint>();
+    for (const row of rows) {
+      const dayStart = `${row.bucket_start.slice(0, 10)}T00:00:00.000Z`;
+      const point = days.get(dayStart) ?? {
+        bucketSeconds: ONE_DAY,
+        bucketStart: dayStart,
+        sampleCount: 0,
+        avgUploadRate: 0,
+        avgDownloadRate: 0,
+        maxUploadRate: 0,
+        maxDownloadRate: 0,
+        uploadBytesDelta: 0,
+        downloadBytesDelta: 0,
+      };
+      const sampleCount = point.sampleCount + row.sample_count;
+      point.avgUploadRate = (point.avgUploadRate * point.sampleCount + row.avg_upload_rate * row.sample_count) / sampleCount;
+      point.avgDownloadRate = (point.avgDownloadRate * point.sampleCount + row.avg_download_rate * row.sample_count) / sampleCount;
+      point.sampleCount = sampleCount;
+      point.maxUploadRate = Math.max(point.maxUploadRate, row.max_upload_rate);
+      point.maxDownloadRate = Math.max(point.maxDownloadRate, row.max_download_rate);
+      point.uploadBytesDelta += row.upload_bytes_delta;
+      point.downloadBytesDelta += row.download_bytes_delta;
+      days.set(dayStart, point);
+    }
+    // Rows arrive ASC by bucket_start, so Map insertion order is ASC by day.
+    return [...days.values()];
   }
 
   private upsertBucket(

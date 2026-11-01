@@ -3,6 +3,7 @@ import { AuthError } from "./errors.js";
 import type { RuntimeVault } from "./runtime-vault.js";
 import {
   createPasswordMaterial,
+  rotatePasswordMaterial,
   unlockVault,
   type PasswordRecord,
   type VaultEnvelope,
@@ -25,6 +26,7 @@ export interface AuthState {
 }
 
 export class AuthService {
+  private generation = 0;
   constructor(
     private readonly database: AppDatabase,
     private readonly sessions: SessionStore,
@@ -45,12 +47,14 @@ export class AuthService {
     };
   }
 
-  async setup(password: string, confirmPassword: string): Promise<{ token: string; expiresAt: number }> {
+  async setup(password: string, confirmPassword: string, ip = "unknown"): Promise<{ token: string; expiresAt: number }> {
     if (this.isInitialized()) throw new AuthError("already_initialized", 409, "数据保护 PIN 已经初始化。");
     this.validatePin(password, confirmPassword);
 
+    const generation = this.generation;
     const material = await createPasswordMaterial(password);
     try {
+      this.requireGeneration(generation);
       this.database.transaction(() => {
         if (this.isInitialized()) throw new AuthError("already_initialized", 409, "数据保护 PIN 已经初始化。");
         this.database.setMeta(PASSWORD_META_KEY, JSON.stringify(material.passwordRecord));
@@ -58,25 +62,63 @@ export class AuthService {
         this.database.setMeta(INITIALIZED_AT_KEY, new Date().toISOString());
       });
       this.runtimeVault.unlock(material.vaultKey);
-      return this.sessions.create(material.vaultKey);
+      return this.sessions.create(material.vaultKey, ip);
     } finally {
       material.vaultKey.fill(0);
     }
   }
 
-  async unlock(password: string): Promise<{ token: string; expiresAt: number }> {
+  async unlock(password: string, ip = "unknown"): Promise<{ token: string; expiresAt: number }> {
     if (!this.isInitialized()) throw new AuthError("not_initialized", 409, "请先创建数据保护 PIN。");
     // 格式不合法直接拒绝，避免无谓的 scrypt 计算；不计入解锁失败限速。
     if (!PIN_PATTERN.test(password)) throw new AuthError("pin_format", 400, "请输入 4 位数字 PIN。");
 
+    const generation = this.generation;
     const passwordRecord = this.parseMeta<PasswordRecord>(PASSWORD_META_KEY);
     const vaultEnvelope = this.parseMeta<VaultEnvelope>(VAULT_META_KEY);
     const vaultKey = await unlockVault(password, passwordRecord, vaultEnvelope);
-    if (!vaultKey) throw new AuthError("invalid_password", 401, "PIN 错误，请重试。");
+    if (!vaultKey) {
+      this.requireGeneration(generation);
+      throw new AuthError("invalid_password", 401, "PIN 错误，请重试。");
+    }
 
     try {
+      this.requireGeneration(generation);
       this.runtimeVault.unlock(vaultKey);
-      return this.sessions.create(vaultKey);
+      return this.sessions.create(vaultKey, ip);
+    } finally {
+      vaultKey.fill(0);
+    }
+  }
+
+  /**
+   * Rotate the data PIN WITHOUT rotating the DEK: the current password is
+   * verified exactly like unlock, then a fresh salt/verifier/KEK re-wraps the
+   * same vault key. Sessions, the runtime lease and encrypted secrets survive.
+   */
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    if (!this.isInitialized()) throw new AuthError("not_initialized", 409, "请先创建数据保护 PIN。");
+    // 与 unlock 相同：格式不合法直接拒绝，不消耗解锁失败限速。
+    if (!PIN_PATTERN.test(currentPassword) || !PIN_PATTERN.test(newPassword)) {
+      throw new AuthError("pin_format", 400, "请输入 4 位数字 PIN。");
+    }
+
+    const generation = this.generation;
+    const passwordRecord = this.parseMeta<PasswordRecord>(PASSWORD_META_KEY);
+    const vaultEnvelope = this.parseMeta<VaultEnvelope>(VAULT_META_KEY);
+    const vaultKey = await unlockVault(currentPassword, passwordRecord, vaultEnvelope);
+    if (!vaultKey) {
+      this.requireGeneration(generation);
+      throw new AuthError("invalid_password", 401, "PIN 错误，请重试。");
+    }
+
+    try {
+      const rotated = await rotatePasswordMaterial(newPassword, vaultKey);
+      this.requireGeneration(generation);
+      this.database.transaction(() => {
+        this.database.setMeta(PASSWORD_META_KEY, JSON.stringify(rotated.passwordRecord));
+        this.database.setMeta(VAULT_META_KEY, JSON.stringify(rotated.vaultEnvelope));
+      });
     } finally {
       vaultKey.fill(0);
     }
@@ -84,8 +126,15 @@ export class AuthService {
 
   /** Manual lock is global: revoke every browser session and wipe the runtime DEK lease. */
   lock(): void {
+    this.generation += 1;
     this.sessions.clear();
     this.runtimeVault.lock();
+  }
+
+  private requireGeneration(generation: number): void {
+    if (generation !== this.generation) {
+      throw new AuthError("auth_cancelled", 409, "控制台已锁定，请重新解锁。");
+    }
   }
 
   private validatePin(password: string, confirmPassword: string): void {

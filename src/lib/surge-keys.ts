@@ -16,6 +16,9 @@ export const surgeKeys = {
     [...surgeKeys.root(connectionId), "requests", "recent"] as const,
   events: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "events"] as const,
+  /** Persisted events-history browser (GET /api/events-history), keyed by connection + filters. */
+  eventsHistory: (connectionId: string | null, level: "all" | "warning" | "error", q: string) =>
+    [...surgeKeys.root(connectionId), "events-history", level, q] as const,
   outbound: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "outbound"] as const,
   policyGroups: (connectionId: string | null) =>

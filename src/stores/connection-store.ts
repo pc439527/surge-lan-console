@@ -182,6 +182,7 @@ export function buildClientFor(conn: SurgeConnection): { client: SurgeClient; co
     port: conn.port,
     apiKey: "core-managed",
     timeoutMs: 10_000,
+    coreConnectionId: conn.id,
     proxyBaseUrl: `${window.location.origin}/api/surge/${encodeURIComponent(conn.id)}`,
   };
   return { client: createSurgeClient(config), config };

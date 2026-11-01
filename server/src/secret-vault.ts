@@ -46,4 +46,9 @@ export class SecretVault {
   delete(id: string): void {
     this.database.execute("DELETE FROM secrets WHERE id = ?", id);
   }
+
+  has(id: string): boolean {
+    return this.database.queryOne("SELECT id FROM secrets WHERE id = ?", id) !== null;
+  }
 }
+

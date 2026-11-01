@@ -65,7 +65,7 @@ function UpdateResult({ result }: { result: UpdateCheck }) {
       <div className="rounded-[12px] border border-border/55 bg-surface-tertiary/35 px-3 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Badge variant={meta.variant}>{meta.label}</Badge>
-          <span className="text-[10px] text-text-tertiary">{sourceLabel(result.source)}</span>
+          <span className="text-[11px] text-text-tertiary">{sourceLabel(result.source)}</span>
         </div>
         <p className="mt-2 text-xs leading-5 text-text-secondary">{result.message}</p>
       </div>
@@ -78,7 +78,7 @@ function UpdateResult({ result }: { result: UpdateCheck }) {
         </div>
       )}
 
-      {result.checkedAt && <p className="text-[10px] text-text-tertiary">最后检查：{formatTime(result.checkedAt)}</p>}
+      {result.checkedAt && <p className="text-[11px] text-text-tertiary">最后检查：{formatTime(result.checkedAt)}</p>}
 
       {result.status === "update-available" && result.latest?.url && (
         <Button size="sm" variant="secondary" className="w-full" asChild>
@@ -89,7 +89,7 @@ function UpdateResult({ result }: { result: UpdateCheck }) {
       )}
 
       {result.status === "unconfigured" && (
-        <p className="text-[10px] leading-4 text-text-tertiary">
+        <p className="text-[11px] leading-4 text-text-tertiary">
           可配置 SLC_UPDATE_GITHUB_REPO + SLC_UPDATE_GITHUB_TOKEN，或 SLC_UPDATE_MANIFEST_URL；环境变量不会写入数据库。
         </p>
       )}

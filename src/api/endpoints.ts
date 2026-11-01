@@ -30,4 +30,5 @@ export const ENDPOINTS = {
   rules: "/v1/rules",
   traffic: "/v1/traffic",
   metrics: "/v1/metrics",
+  geoip: "/v1/geoip",
 } as const;

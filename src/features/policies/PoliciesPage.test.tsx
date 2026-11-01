@@ -11,6 +11,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 function fakeClient() {
   return {
+    getPolicies: vi.fn().mockResolvedValue({ proxies: [], "policy-groups": [] }),
     getPolicyGroups: vi.fn().mockResolvedValue({
       Proxy: [
         { name: "HK 01", typeDescription: "ss", lineHash: "h1" },

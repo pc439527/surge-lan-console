@@ -3,10 +3,15 @@ import type { TrafficRange } from "./traffic-analytics.js";
 import type { PolicyTrafficCounter } from "./policy-traffic.js";
 
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// Raw policy samples are retention-bounded (policyTrafficDays), so the 365d
+// window simply sees every retained sample.
 const RANGE_MS: Record<TrafficRange, number> = {
   "24h": 24 * HOUR_MS,
-  "7d": 7 * 24 * HOUR_MS,
-  "30d": 30 * 24 * HOUR_MS,
+  "7d": 7 * DAY_MS,
+  "30d": 30 * DAY_MS,
+  "90d": 90 * DAY_MS,
+  "365d": 365 * DAY_MS,
 };
 
 interface SampleRow {

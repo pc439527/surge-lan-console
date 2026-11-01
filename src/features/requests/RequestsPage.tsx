@@ -13,6 +13,7 @@ import {
   Check,
   Clipboard,
   FileText,
+  Globe,
   Layers,
   Loader2,
   Pause,
@@ -46,13 +47,15 @@ import {
   SelectValue,
 } from "@/components/ui/Select";
 import { useSurgeClientState } from "@/app/surge-client-context";
-import type { RequestItem } from "@/api/types";
+import type { GeoIpInfo, RequestItem } from "@/api/types";
+import { SurgeError } from "@/api/errors";
 import type { SurgeClient } from "@/api/surge-client";
 import { formatBytes, formatDuration, formatMsTimestamp, formatRate } from "@/lib/format";
 import { normalizeDurationMs, normalizeEpoch } from "@/api/normalize";
 import {
   classifyRequestProtocol,
   noteTag,
+  parseHostPort,
   parseRequestHeaders,
   requestHostLabel,
   requestSourceAddress,
@@ -101,6 +104,39 @@ function isKillable(request: RequestItem): boolean {
   if (request.failed) return false;
   if (request.completed) return false;
   return request.status !== "Completed" && request.status !== "Failed";
+}
+
+// ── GeoIP lookup (Wave-4) ───────────────────────────────────────────────
+// Module-level bounded cache: re-opening a drawer for a known IP renders the
+// previous answer instantly. Map keeps insertion order → evict oldest first.
+const GEOIP_CACHE_LIMIT = 300;
+const geoIpCache = new Map<string, GeoIpInfo>();
+
+function cacheGeoIp(ip: string, info: GeoIpInfo): void {
+  if (!geoIpCache.has(ip) && geoIpCache.size >= GEOIP_CACHE_LIMIT) {
+    const oldest = geoIpCache.keys().next().value;
+    if (oldest !== undefined) geoIpCache.delete(oldest);
+  }
+  geoIpCache.set(ip, info);
+}
+
+/** Private/LAN targets never hit the device GeoIP database. */
+function isPrivateAddress(ip: string): boolean {
+  return (
+    /^10\./.test(ip) ||
+    /^127\./.test(ip) ||
+    /^192\.168\./.test(ip) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+    ip === "::1" ||
+    /^fe80:/i.test(ip)
+  );
+}
+
+/** True for IPv4 / IPv6 literals — hostnames cannot be looked up reliably. */
+function isIpAddress(value: string): boolean {
+  if (value.includes(":")) return true;
+  const parts = value.split(".");
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
 }
 
 export function RequestsPage() {
@@ -530,7 +566,7 @@ export function RequestInspector({
       />
 
       <div className="space-y-4">
-        {tab === "overview" && <OverviewTab request={request} protocol={protocol} duration={duration} />}
+        {tab === "overview" && <OverviewTab request={request} client={client} protocol={protocol} duration={duration} />}
         {tab === "request" && <RequestTab request={request} protocol={protocol} parsedHeaders={parsedHeaders} showRaw={showRawHeaders} onToggleRaw={() => setShowRawHeaders((v) => !v)} copyState={copyState} onCopy={copy} />}
         {tab === "timing" && <TimingTab request={request} timing={timing} duration={duration} setupDuration={setupDuration} />}
       </div>
@@ -575,12 +611,107 @@ function MiniInfo({ label, value, mono }: { label: string; value: string; mono?:
   );
 }
 
+/**
+ * 目标 row with the optional Wave-4 GeoIP lookup. Manual (button-triggered):
+ * the query costs a device round-trip and is never auto-fired. LAN/private
+ * targets show a static label instead; hostnames (non-IP) get no affordance.
+ */
+function TargetRow({ request, client }: { request: RequestItem; client: SurgeClient }) {
+  const target = requestTargetAddress(request);
+  const host = parseHostPort(target)?.host ?? "";
+  const isIp = Boolean(host) && isIpAddress(host);
+  const lan = isIp && isPrivateAddress(host);
+  const lookupIp = isIp && !lan ? host : null;
+  return (
+    <div className="flex items-start justify-between gap-4 py-0.5">
+      <span className="shrink-0 text-xs text-text-secondary">目标</span>
+      <div className="min-w-0 text-right">
+        <span className="break-all font-mono text-xs text-text-primary">{target}</span>
+        {lan && <p className="mt-0.5 text-[11px] text-text-tertiary">局域网地址</p>}
+        {lookupIp && <GeoIpInline ip={lookupIp} client={client} />}
+      </div>
+    </div>
+  );
+}
+
+function GeoIpInline({ ip, client }: { ip: string; client: SurgeClient }) {
+  const [result, setResult] = useState<GeoIpInfo | null>(() => geoIpCache.get(ip) ?? null);
+  const [loading, setLoading] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const lookup = async () => {
+    const cached = geoIpCache.get(ip);
+    if (cached) {
+      setResult(cached);
+      setErrorText(null);
+      setUnavailable(false);
+      return;
+    }
+    setLoading(true);
+    setErrorText(null);
+    setUnavailable(false);
+    try {
+      const info = await client.getGeoIp(ip);
+      cacheGeoIp(ip, info);
+      setResult(info);
+    } catch (error) {
+      // Unrecognized 200 shape → stable "unavailable" state; everything else
+      // (unsupported / network / timeout) stays a retryable inline hint — no
+      // toast spam for an optional convenience lookup.
+      if (error instanceof SurgeError && error.kind === "parse-error") setUnavailable(true);
+      else setErrorText(error instanceof Error ? error.message : "归属地查询失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-text-tertiary">
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        查询归属地…
+      </p>
+    );
+  }
+  if (result) {
+    const parts = [result.country, result.city, result.isp].filter((value): value is string => Boolean(value?.trim()));
+    if (parts.length === 0) {
+      return <p className="mt-1 text-[11px] text-text-tertiary">归属地信息不可用</p>;
+    }
+    return <p className="mt-1 text-[11px] leading-4 text-text-secondary">{parts.join(" · ")}</p>;
+  }
+  if (unavailable) {
+    return <p className="mt-1 text-[11px] text-text-tertiary">归属地信息不可用</p>;
+  }
+  if (errorText) {
+    return (
+      <p className="mt-1 text-[11px] leading-4 text-text-tertiary">
+        {errorText}
+        <button type="button" className="ml-1.5 text-accent transition-colors duration-hover hover:underline" onClick={() => void lookup()}>
+          重试
+        </button>
+      </p>
+    );
+  }
+  return (
+    <p className="mt-1">
+      <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => void lookup()}>
+        <Globe className="h-3 w-3" aria-hidden="true" />
+        查询归属地
+      </Button>
+    </p>
+  );
+}
+
 function OverviewTab({
   request,
+  client,
   protocol,
   duration,
 }: {
   request: RequestItem;
+  client: SurgeClient;
   protocol: ReturnType<typeof classifyRequestProtocol>;
   duration: number | undefined;
 }) {
@@ -597,7 +728,7 @@ function OverviewTab({
         {protocol.transport && <Row label="传输" value={protocol.transport} mono />}
         <Row label="来源" value={requestSourceAddress(request)} mono />
         <Row label="本机" value={request.localAddress || "—"} mono />
-        <Row label="目标" value={requestTargetAddress(request)} mono />
+        <TargetRow request={request} client={client} />
         <Row label="出口" value={request.policyName || "—"} />
         <Row label="规则" value={request.rule || "—"} mono />
         <Row label="进程" value={processLabel} mono />

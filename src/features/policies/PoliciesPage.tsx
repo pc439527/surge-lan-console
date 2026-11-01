@@ -1,14 +1,16 @@
+import { ExternalPoliciesCard } from "./ExternalPoliciesCard";
 import { useState } from "react";
 import { ArrowRight, CheckCircle2, Gauge, Loader2, RefreshCw, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { Card } from "@/components/ui/Card";
+import { Card, CardContent } from "@/components/ui/Card";
 import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/Drawer";
 import { MetricStrip } from "@/components/ui/MetricStrip";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
+import { ErrorStateView } from "@/components/data-state";
 import { policyLatencyMs } from "@/lib/request";
 import { latencyTone } from "@/lib/latency";
 import { NodeLatencyBadge } from "@/features/node-quality/NodeLatencyBadge";
@@ -77,11 +79,10 @@ export function PoliciesPage() {
       />
 
       {groups.isError ? (
-        <Card className="p-6 text-center">
-          <p className="text-sm font-medium text-danger">策略组加载失败</p>
-          <Button className="mt-3" size="sm" variant="secondary" onClick={() => groups.refetch()}>
-            重试
-          </Button>
+        <Card>
+          <CardContent>
+            <ErrorStateView error={groups.error} api="/v1/policy_groups" onRetry={() => void groups.refetch()} />
+          </CardContent>
         </Card>
       ) : loading ? (
         <div className="space-y-4">
@@ -159,6 +160,8 @@ export function PoliciesPage() {
           </Card>
         </>
       )}
+
+      <ExternalPoliciesCard />
 
       <Drawer open={!!drawerGroup} onOpenChange={(open) => { if (!open) setDrawerGroup(null); }}>
         <DrawerContent side="right" className="w-[min(520px,100vw)]">
@@ -242,7 +245,9 @@ export function PoliciesPage() {
                         <NodeLatencyBadge
                           latency={policyLatencyMs(testResults.data?.[drawer.name]?.[policyName])}
                           reachable={testResults.data?.[drawer.name]?.[policyName]?.ok === true}
-                          testedAt={Date.now()}
+                          // Cache write time of the last group test — stable across
+                          // renders so downstream memoization stays intact.
+                          testedAt={testResults.dataUpdatedAt || undefined}
                         />
                       )}
                     </button>

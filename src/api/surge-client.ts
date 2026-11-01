@@ -1,12 +1,27 @@
+import { coreApi } from "@/lib/core-api";
 import axios, {
   type AxiosError,
   type AxiosInstance,
   type AxiosRequestConfig,
 } from "axios";
+import { MAC_ENDPOINTS, parseMacFeature, parseMacProfiles, parseGatewayDevices, assertProfileCheck, devicePatchSchema, type MacFeature, type GatewayDevicePatch } from "./mac";
 import { ENDPOINTS } from "./endpoints";
 import { SurgeError } from "./errors";
 import { z } from "zod";
-import { parseOrThrow, requestItemSchema, trafficSchema, trafficSummarySchema } from "./schemas";
+import {
+  globalOutboundSchema,
+  geoipResponseSchema,
+  modulesSchema,
+  outboundStateSchema,
+  parseOrThrow,
+  policyGroupsSchema,
+  requestItemSchema,
+  scriptingsSchema,
+  trafficSchema,
+  trafficSummarySchema,
+} from "./schemas";
+import { normalizeDns } from "./normalize/dns";
+import { normalizePolicies } from "./normalize/policies";
 import { normalizeEvents } from "./normalize/events";
 import { normalizeRules } from "./normalize/rules";
 import type {
@@ -15,6 +30,7 @@ import type {
   EventLevel,
   EventList,
   FeatureState,
+  GeoIpInfo,
   GroupSelection,
   GroupTestResult,
   ModuleInfo,
@@ -34,21 +50,21 @@ import type {
 } from "./types";
 
 export interface SurgeConnectionConfig {
+  /** Registered Core connection; required for session-protected MCP diagnostics. */
+  coreConnectionId?: string;
   protocol: "http" | "https";
   host: string;
   port: number;
   apiKey: string;
   timeoutMs?: number;
   /**
-   * Reverse-proxy mode (v0.2.2): when set, the client targets THIS base URL
-   * instead of protocol://host:port. The console's nginx proxies /v1/ to the
-   * real Surge device, which lets an HTTPS-served console reach a plain-HTTP
-   * Surge API without browser mixed-content blocks. proxyTarget keeps the
-   * original device address so the console can verify/report it.
+   * Core proxy base URL (Phase 12+): `/api/surge/:connectionId`. Proxy-only —
+   * the browser never reaches the Surge device directly. The Core proxy only
+   * forwards to SQLite-registered LAN targets and injects the decrypted X-Key
+   * server-side; `apiKey` below is an ignored placeholder. There is no
+   * protocol://host:port fallback.
    */
-  proxyBaseUrl?: string;
-  /** The real device address ("192.168.50.10:6171") when proxyBaseUrl is set. */
-  proxyTarget?: string;
+  proxyBaseUrl: string;
 }
 
 /**
@@ -159,21 +175,69 @@ export function summarizeTraffic(traffic: Traffic): TrafficSummary {
  */
 export class SurgeClient {
   private readonly http: AxiosInstance;
+  private externalPoliciesRetryAt = 0;
+  private unsupportedMac = new Set<string>();
+
+  /** Explicit rediscovery after an upgrade or connection edit. */
+  resetMacCapabilities() { this.unsupportedMac.clear(); }
+
+  private async macRead(endpoint: string, signal?: AbortSignal): Promise<unknown> {
+    if (this.unsupportedMac.has(endpoint)) throw new SurgeError("unsupported", "当前 Surge 不支持此 Mac 管理接口。");
+    try { return await this.get<unknown>(endpoint, undefined, signal); }
+    catch (error) {
+      if (error instanceof SurgeError && error.kind === "unsupported") this.unsupportedMac.add(endpoint);
+      throw error;
+    }
+  }
+  private async macWrite(endpoint: string, body: unknown): Promise<unknown> {
+    const key = `POST ${endpoint}`;
+    if (this.unsupportedMac.has(key)) throw new SurgeError("unsupported", "当前 Surge 不支持此 Mac 管理操作，请重新检测。");
+    try { return await this.post<unknown>(endpoint, body); }
+    catch (error) {
+      if (error instanceof SurgeError && error.kind === "unsupported") this.unsupportedMac.add(key);
+      throw error;
+    }
+  }
+  async getMacFeature(feature: MacFeature, signal?: AbortSignal) {
+    return parseMacFeature(await this.macRead(MAC_ENDPOINTS[feature], signal));
+  }
+  async setMacFeature(feature: MacFeature, enabled: boolean): Promise<void> {
+    await this.macWrite(MAC_ENDPOINTS[feature], { enabled });
+  }
+  async getProfiles(signal?: AbortSignal): Promise<string[]> {
+    return parseMacProfiles(await this.macRead(MAC_ENDPOINTS.profiles, signal));
+  }
+  async checkProfile(name: string): Promise<void> {
+    const raw = await this.macWrite(MAC_ENDPOINTS.checkProfile, { name });
+    try { assertProfileCheck(raw); }
+    catch (error) {
+      if (error instanceof SurgeError) throw error;
+      throw new SurgeError("api", "配置校验未通过，请在 Surge Mac 中检查配置。");
+    }
+  }
+  async switchProfile(name: string): Promise<void> {
+    await this.macWrite(MAC_ENDPOINTS.switchProfile, { name });
+  }
+  async getGatewayDevices(signal?: AbortSignal) {
+    return parseGatewayDevices(await this.macRead(MAC_ENDPOINTS.devices, signal));
+  }
+  async updateGatewayDevice(patch: GatewayDevicePatch): Promise<void> {
+    const body = devicePatchSchema.parse(patch);
+    await this.macWrite(MAC_ENDPOINTS.devices, body);
+  }
 
   constructor(private readonly config: SurgeConnectionConfig) {
-    const headers: Record<string, string> = { "X-Key": config.apiKey };
-    // P0-5 multi-device proxy: in proxy mode each request declares which Surge
-    // device it targets ("host:port"). The console's nginx routes ONLY
-    // allowlisted targets (see nginx.conf `map $http_x_surge_target`) and
-    // rejects everything else — the browser can never turn the console into
-    // an open proxy, because the device address comes from the app's stored
-    // connection, not from arbitrary URLs the browser may request.
-    if (config.proxyTarget) headers["X-Surge-Target"] = config.proxyTarget;
+    if (!config.proxyBaseUrl) {
+      // Defense in depth: the type already requires it, but a JS caller could
+      // omit it. Fail closed instead of silently targeting the device.
+      throw new SurgeError("api", "SurgeClient 需要 Core Proxy base URL（proxyBaseUrl）；禁止直连设备。");
+    }
     this.http = axios.create({
-      // Proxy mode: talk to the console origin; nginx forwards /v1/ to the device.
-      baseURL: config.proxyBaseUrl ?? `${config.protocol}://${config.host}:${config.port}`,
+      // Proxy-only: every request goes to the authenticated Core proxy, which
+      // forwards to the registered LAN Surge device and injects the real X-Key.
+      baseURL: config.proxyBaseUrl,
       timeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      headers,
+      headers: { "X-Key": config.apiKey },
     });
     this.http.interceptors.response.use(
       (res) => res,
@@ -197,6 +261,19 @@ export class SurgeClient {
   private async post<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.http.post<T>(url, body, { signal } as AxiosRequestConfig);
     return res.data;
+  }
+
+  inspectMcp() {
+    return coreApi.inspectMcp(this.requireCoreConnection());
+  }
+
+  callMcp(name: string, args: Record<string, unknown>) {
+    return coreApi.callMcp(this.requireCoreConnection(), name, args);
+  }
+
+  private requireCoreConnection(): string {
+    if (!this.config.coreConnectionId) throw new SurgeError("unsupported", "MCP 诊断需要已登记的 Core 连接。");
+    return this.config.coreConnectionId;
   }
 
   // ── Connection ────────────────────────────────────────────────
@@ -272,30 +349,54 @@ export class SurgeClient {
   }
 
   // ── Outbound mode ─────────────────────────────────────────────
-  /** GET /v1/outbound -> {"mode": "rule"} */
+  /** GET /v1/outbound -> {"mode": "rule"} — unknown shapes throw (parse-error), never default. */
   async getOutboundMode(signal?: AbortSignal): Promise<OutboundMode> {
-    const raw = await this.get<{ mode?: OutboundMode }>(ENDPOINTS.outbound, undefined, signal);
-    return raw.mode ?? "rule";
+    const raw = await this.get<unknown>(ENDPOINTS.outbound, undefined, signal);
+    return parseOrThrow(outboundStateSchema, raw, ENDPOINTS.outbound).mode;
   }
 
   async setOutboundMode(mode: OutboundMode, signal?: AbortSignal): Promise<void> {
     await this.post<void>(ENDPOINTS.outbound, { mode }, signal);
   }
 
+  /** GET /v1/outbound/global -> {"policy": "..."} — same strictness as getOutboundMode. */
   async getGlobalOutboundPolicy(signal?: AbortSignal): Promise<string> {
-    const raw = await this.get<{ policy?: string }>(ENDPOINTS.outboundGlobal, undefined, signal);
-    return raw.policy ?? "";
+    const raw = await this.get<unknown>(ENDPOINTS.outboundGlobal, undefined, signal);
+    return parseOrThrow(globalOutboundSchema, raw, ENDPOINTS.outboundGlobal).policy;
   }
 
   // ── Policies ──────────────────────────────────────────────────
-  /** GET /v1/policies -> { "policy-groups": [...], proxies: [...] } */
+  /** Include external policies on newer engines; older engines keep the legacy read.
+   * A successful response may ignore the parameter, so it does not prove support.
+   * Cache only explicit rejection briefly: devices can upgrade while connected.
+   */
   async getPolicies(signal?: AbortSignal): Promise<Policies> {
-    return this.get<Policies>(ENDPOINTS.policies, undefined, signal);
+    if (Date.now() >= this.externalPoliciesRetryAt) {
+      try {
+        return this.parsePolicies(await this.get<unknown>(
+          ENDPOINTS.policies, { include_external: true }, signal,
+        ));
+      } catch (error) {
+        const rejected = error instanceof SurgeError &&
+          (error.kind === "unsupported" ||
+            (error.kind === "api" && (error.status === 400 || error.status === 422)));
+        if (!rejected || signal?.aborted) throw error;
+        const legacy = this.parsePolicies(await this.get<unknown>(ENDPOINTS.policies, undefined, signal));
+        this.externalPoliciesRetryAt = Date.now() + 30_000;
+        return legacy;
+      }
+    }
+    return this.parsePolicies(await this.get<unknown>(ENDPOINTS.policies, undefined, signal));
   }
 
-  /** GET /v1/policy_groups -> { [groupName]: Policy[] } */
+  private parsePolicies(raw: unknown): Policies {
+    return normalizePolicies(raw);
+  }
+
+  /** GET /v1/policy_groups -> { [groupName]: Policy[] } — strict map validation. */
   async getPolicyGroups(signal?: AbortSignal): Promise<PolicyGroups> {
-    return this.get<PolicyGroups>(ENDPOINTS.policyGroups, undefined, signal);
+    const raw = await this.get<unknown>(ENDPOINTS.policyGroups, undefined, signal);
+    return parseOrThrow(policyGroupsSchema, raw, ENDPOINTS.policyGroups);
   }
 
   /** GET /v1/policy_groups/select?group_name=X -> {"policy": "..."} */
@@ -415,14 +516,13 @@ export class SurgeClient {
   }
 
   // ── DNS ───────────────────────────────────────────────────────
-  /** GET /v1/dns -> { local: [...], dnsCache: [...] } */
+  /** GET /v1/dns -> { local: [...], dnsCache: [...] } (normalized; unknown shape throws). */
   async getDnsCache(signal?: AbortSignal): Promise<DnsResult> {
-    return this.get<DnsResult>(ENDPOINTS.dns, undefined, signal);
+    return normalizeDns(await this.get<unknown>(ENDPOINTS.dns, undefined, signal));
   }
 
   async getDnsCacheEntries(signal?: AbortSignal): Promise<DnsCacheEntry[]> {
-    const raw = await this.getDnsCache(signal);
-    return raw.dnsCache ?? [];
+    return (await this.getDnsCache(signal)).dnsCache;
   }
 
   async flushDns(signal?: AbortSignal): Promise<void> {
@@ -434,16 +534,28 @@ export class SurgeClient {
     return this.post(ENDPOINTS.dnsDelayTest, { domain }, signal);
   }
 
+  // ── GeoIP ─────────────────────────────────────────────────────
+  /**
+   * GET /v1/geoip?ip=… — response shape is documented but NOT fixture-verified;
+   * the passthrough parser models only the fields the request drawer renders
+   * and throws parse-error for payloads that are not objects at all.
+   */
+  async getGeoIp(ip: string, signal?: AbortSignal): Promise<GeoIpInfo> {
+    const raw = await this.get<unknown>(ENDPOINTS.geoip, { ip }, signal);
+    return parseOrThrow(geoipResponseSchema, raw, ENDPOINTS.geoip);
+  }
+
   // ── Modules ───────────────────────────────────────────────────
-  /** GET /v1/modules -> { enabled: [...], available: [...] } */
+  /** GET /v1/modules -> { enabled: [...], available: [...] } — strict validation. */
   async getModules(signal?: AbortSignal): Promise<Modules> {
-    return this.get<Modules>(ENDPOINTS.modules, undefined, signal);
+    const raw = await this.get<unknown>(ENDPOINTS.modules, undefined, signal);
+    return parseOrThrow(modulesSchema, raw, ENDPOINTS.modules);
   }
 
   async getModuleList(signal?: AbortSignal): Promise<ModuleInfo[]> {
     const raw = await this.getModules(signal);
-    const enabled = new Set(raw.enabled ?? []);
-    const all = new Set<string>([...(raw.enabled ?? []), ...(raw.available ?? [])]);
+    const enabled = new Set(raw.enabled);
+    const all = new Set<string>([...raw.enabled, ...raw.available]);
     return [...all].map((name) => ({ name, enabled: enabled.has(name) }));
   }
 
@@ -453,14 +565,14 @@ export class SurgeClient {
   }
 
   // ── Scripts ───────────────────────────────────────────────────
-  /** GET /v1/scripting -> { scripts: [...] } */
+  /** GET /v1/scripting -> { scripts: [...] } — strict validation. */
   async getScripts(signal?: AbortSignal): Promise<Scriptings> {
-    return this.get<Scriptings>(ENDPOINTS.scripting, undefined, signal);
+    const raw = await this.get<unknown>(ENDPOINTS.scripting, undefined, signal);
+    return parseOrThrow(scriptingsSchema, raw, ENDPOINTS.scripting);
   }
 
   async getScriptList(signal?: AbortSignal) {
-    const raw = await this.getScripts(signal);
-    return raw.scripts ?? [];
+    return (await this.getScripts(signal)).scripts;
   }
 
   /** POST /v1/scripting/evaluate */
@@ -500,7 +612,9 @@ export class SurgeClient {
 
   // ── Metrics (V2, capability-gated) ────────────────────────────
   async getMetrics(signal?: AbortSignal): Promise<string> {
-    return this.get<string>(ENDPOINTS.metrics, undefined, signal);
+    const raw = await this.macRead(ENDPOINTS.metrics, signal);
+    if (typeof raw !== "string") throw new SurgeError("parse-error", "Surge Metrics 返回结构无法识别。");
+    return raw;
   }
 
   /**
@@ -515,7 +629,9 @@ export class SurgeClient {
   ): Promise<{ status: number | null; latencyMs: number | null; raw: unknown; error?: SurgeError }> {
     const started = performance.now();
     try {
-      const raw = await this.get<unknown>(endpoint, undefined, signal);
+      const raw = (Object.values(MAC_ENDPOINTS) as string[]).includes(endpoint)
+        ? await this.macRead(endpoint, signal)
+        : await this.get<unknown>(endpoint, undefined, signal);
       return { status: 200, latencyMs: Math.round(performance.now() - started), raw };
     } catch (error) {
       const latency = Math.round(performance.now() - started);

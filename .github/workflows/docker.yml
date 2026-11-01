@@ -1,0 +1,36 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Compose file
+        run: docker compose config -q
+
+      # Builds (not pushes) both images so Dockerfile/compose breakage is a CI
+      # failure instead of a deploy-time surprise. No registry credentials.
+      - name: Build web (nginx) image
+        run: docker build -f Dockerfile -t surge-lan-console-web:ci .
+
+      - name: Build core image
+        run: docker build -f server/Dockerfile -t surge-lan-console-core:ci .
+
+      - name: Build Compose services
+        run: docker compose build

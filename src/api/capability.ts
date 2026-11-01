@@ -1,27 +1,15 @@
-/**
- * Capability Engine (v0.6.0, P0-2 — platform/capability decoupling).
- *
- * Surge 的平台（iOS / tvOS / macOS）暴露的 HTTP API 并不一致。此前每个页面
- * 各自把 404/405 渲染成"平台不支持"，而平台判定直接由 rules/modules/scripts
- * 的可用性推断 —— 这与真实环境冲突：tvOS 与 iOS 共用同一套引擎核心
- * （rules、scripts 甚至 WireGuard 都可用），仅部分依赖 UI 的能力缺失。
- *
- * 本轮重构（用户优化建议 P0 #2）：
- *   - 平台与能力彻底解耦。**平台只是展示信息**；某个端点能不能用，只由
- *     Capability Probes（= 实际探测结果）决定，绝不由平台推断。
- *   - 自动平台判定只保留一条可信信号：全部探测端点均可用 ⇒ macOS（唯一
- *     官方全量开放 API 的平台）；其余（Apple TV / iOS 核心相同，无法区分）
- *     返回 unknown —— 用户可在「连接」中手动指定平台覆盖。
- *   - 探测端点 / 功能映射派生自 API_DESCRIPTORS（单一来源），并复用
- *     Diagnostics 的同一个 registry parser："探测为 OK ⇒ 页面可渲染"。
- *   - "无法识别 ≠ 空"：200 但 parser 抛错 → parse-error（v0.6.0，P0-3），
- *     与 404/405 的 unsupported 完全分开。
+/** Capability probes determine feature support independently of platform or version.
+ * iOS 5/6 and macOS may expose the same endpoints. Explicit platform
+ * selection or documented build metadata identifies the device; endpoint coverage
+ * is not a platform signal.
  */
 
+import { parseSurgeBuildInfo, type SurgeBuildInfo } from "./mac";
 import { ENDPOINT_REGISTRY } from "./registry";
 import { API_DESCRIPTORS, CAPABILITY_FEATURES, FEATURE_LABEL } from "./descriptors";
-import type { CapabilityFeature } from "./descriptors";
+import type { ApiDescriptor, CapabilityFeature } from "./descriptors";
 import { SurgeError } from "./errors";
+import { surgeVersionHint } from "./version-compare";
 import type { SurgeClient } from "./surge-client";
 
 export type { CapabilityFeature };
@@ -56,6 +44,7 @@ export interface CapabilityProbe {
 
 export interface CapabilityReport {
   platform: SurgePlatform;
+  buildInfo?: SurgeBuildInfo;
   /** true = 自动判定；false = 用户在连接设置中手动指定。 */
   platformDetected: boolean;
   probes: Record<string, CapabilityProbe>;
@@ -126,20 +115,12 @@ export function classifyEndpointProbe(
   return { endpoint, status: "supported", latencyMs: probe.latencyMs };
 }
 
-/**
- * 平台判定（P0-2 重构后只保留一条可信信号）：
- *   - 全部探测端点可用 ⇒ macOS（官方唯一全量开放 HTTP API 的平台）。
- *   - 其余情形（包括 Apple TV / iOS —— 两者核心相同，rules/scripts 均可用，
- *     仅 modules 等 UI 依赖能力缺失）⇒ unknown。
- *
- * 关键原则：**平台是展示信息，不是能力判断依据**。端点是否可用只看
- * Capability Probes；平台无法自动区分时在「连接」中手动指定。
- */
+/** Endpoint availability cannot identify iOS 5/6, tvOS or macOS reliably. */
 export function detectPlatform(
-  features: Record<CapabilityFeature, CapabilityStatus>,
+  _features: Record<CapabilityFeature, CapabilityStatus>,
 ): SurgePlatform {
-  const allSupported = CAPABILITY_FEATURES.every((f) => features[f] === "supported");
-  return allSupported ? "macos" : "unknown";
+  void _features;
+  return "unknown";
 }
 
 /**
@@ -181,10 +162,14 @@ export async function probeCapabilities(
   const outbound = probes["/v1/outbound"];
   const latencyMs = outbound?.status === "supported" ? outbound.latencyMs : null;
 
-  const platform = platformOverride ?? detectPlatform(features);
+  // Metrics is optional: failure must not invalidate the ordinary capability report.
+  let buildInfo: SurgeBuildInfo | undefined;
+  try { buildInfo = parseSurgeBuildInfo(await client.getMetrics(signal)); } catch { /* older builds */ }
+  const platform = platformOverride ?? buildInfo?.platform ?? detectPlatform(features);
   return {
     platform,
     platformDetected: !platformOverride,
+    ...(buildInfo ? { buildInfo } : {}),
     probes,
     features,
     latencyMs,
@@ -208,4 +193,48 @@ export function isFeatureUnsupported(
   feature: CapabilityFeature,
 ): boolean {
   return report?.features[feature] === "unsupported";
+}
+
+// ── Version-compatibility hints (Wave-2 B5) ──────────────────────────────
+
+/**
+ * The minimum Surge build declared for `platform`, or undefined when the
+ * endpoint is a genuine platform gap: a descriptor with minVersions but no
+ * entry for this platform (e.g. /v1/metrics on tvOS) is NOT reachable by
+ * upgrading, so no version hint may be shown. Descriptors without minVersions
+ * fall back to the platform-agnostic minVersion.
+ */
+export function minimumSurgeVersion(
+  descriptor: Pick<ApiDescriptor, "minVersion" | "minVersions">,
+  platform: SurgePlatform,
+): string | undefined {
+  if (descriptor.minVersions) {
+    return platform === "ios" || platform === "tvos" || platform === "macos"
+      ? descriptor.minVersions[platform]
+      : undefined;
+  }
+  return descriptor.minVersion;
+}
+
+/**
+ * Hint for an unsupported endpoint whose declared minimum exceeds the device
+ * build, e.g. "需要 Surge ≥ 4.0.6（当前 3.x）". Null when the report has no
+ * build info, the endpoint declares no applicable minimum, or the device is
+ * already new enough (then the gap is a platform gap, not a version gap).
+ */
+export function endpointVersionHint(endpoint: string, report: CapabilityReport | undefined): string | null {
+  if (!report) return null;
+  const descriptor = API_DESCRIPTORS.find((d) => d.path === endpoint);
+  if (!descriptor) return null;
+  return surgeVersionHint(report.buildInfo, minimumSurgeVersion(descriptor, report.platform));
+}
+
+/** Same hint, keyed by capability feature (the gating endpoint's descriptor). */
+export function featureVersionHint(feature: CapabilityFeature, report: CapabilityReport): string | null {
+  for (const descriptor of API_DESCRIPTORS) {
+    if (descriptor.feature !== feature || typeof descriptor.normalize !== "function") continue;
+    const hint = surgeVersionHint(report.buildInfo, minimumSurgeVersion(descriptor, report.platform));
+    if (hint) return hint;
+  }
+  return null;
 }

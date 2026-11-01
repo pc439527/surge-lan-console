@@ -16,9 +16,20 @@
  * 200 payloads THROW SurgeError("parse-error"), never "unsupported":
  * "unsupported" is reserved exclusively for HTTP 404/405 platform gaps.
  */
+import { MAC_ENDPOINTS, parseMacFeature, parseMacProfiles, parseGatewayDevices } from "./mac";
 import { z } from "zod";
 import { ENDPOINTS } from "./endpoints";
-import { parseOrThrow, requestItemSchema, trafficSchema } from "./schemas";
+import {
+  globalOutboundSchema,
+  geoipResponseSchema,
+  modulesSchema,
+  outboundStateSchema,
+  parseOrThrow,
+  policyGroupsSchema,
+  requestItemSchema,
+  scriptingsSchema,
+  trafficSchema,
+} from "./schemas";
 import { analyzeRules } from "./normalize/rules";
 import { normalizeDns } from "./normalize/dns";
 import { normalizeEvents } from "./normalize/events";
@@ -65,6 +76,7 @@ export interface ApiDescriptor<T = unknown> {
   platforms?: readonly ApiPlatform[];
   /** First Surge build exposing this endpoint (e.g. "4.0.6"). */
   minVersion?: string;
+  minVersions?: Partial<Record<ApiPlatform, string>>;
   responseType: ApiResponseType;
   /** Capability feature gated by this endpoint (nav/health/assertions). */
   feature?: CapabilityFeature;
@@ -97,12 +109,9 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     method: "GET",
     path: ENDPOINTS.outbound,
     responseType: "json",
-    // Lightest endpoint — also supplies the API latency metric.
-    normalize: (raw) => {
-      const obj = asRecord(raw);
-      if (typeof obj.mode !== "string") throwParse("Expected {mode}");
-      return { mode: obj.mode };
-    },
+    // Lightest endpoint — also supplies the API latency metric. Same schema as
+    // SurgeClient.getOutboundMode: unknown shapes throw, never default to "rule".
+    normalize: (raw) => parseOrThrow(outboundStateSchema, raw, ENDPOINTS.outbound),
     summarize: (data) => data.mode,
   }),
   descriptor({
@@ -116,6 +125,11 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     method: "GET",
     path: ENDPOINTS.outboundGlobal,
     responseType: "json",
+    // Parser parity with SurgeClient.getGlobalOutboundPolicy. normalize only —
+    // this backs the capability probe that gates the Dashboard "Final 回退"
+    // row (the row hides itself on 404/parse errors), not a Diagnostics-listed
+    // page parser, so no summarize pair is declared here.
+    normalize: (raw) => parseOrThrow(globalOutboundSchema, raw, ENDPOINTS.outboundGlobal),
   }),
 
   // ── Features (toggle capabilities) ─────────────────────────
@@ -169,13 +183,8 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     path: ENDPOINTS.policyGroups,
     responseType: "json",
     feature: "policies",
-    normalize: (raw) => {
-      const obj = asRecord(raw);
-      const names = Object.keys(obj);
-      if (names.length > 0 && typeof obj[names[0]] === "object") return { groups: names };
-      if (names.length === 0) return { groups: [] };
-      throwParse("Expected {[groupName]: [...]}");
-    },
+    // Same schema as SurgeClient.getPolicyGroups — page parser parity.
+    normalize: (raw) => ({ groups: Object.keys(parseOrThrow(policyGroupsSchema, raw, ENDPOINTS.policyGroups)) }),
     summarize: (data) => (data.groups.length === 0 ? "0 groups" : data.groups.length + " groups"),
   }),
   descriptor({ id: "policies.list", method: "GET", path: ENDPOINTS.policies, responseType: "json" }),
@@ -228,11 +237,8 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     path: ENDPOINTS.modules,
     responseType: "json",
     feature: "modules",
-    normalize: (raw) => {
-      const obj = asRecord(raw);
-      if (!Array.isArray(obj.enabled)) throwParse("Expected {enabled: [...]}");
-      return { enabled: obj.enabled as string[] };
-    },
+    // Same schema as SurgeClient.getModules — page parser parity.
+    normalize: (raw) => parseOrThrow(modulesSchema, raw, ENDPOINTS.modules),
     summarize: (data) => data.enabled.length + " enabled",
   }),
   descriptor({ id: "modules.set", method: "POST", path: ENDPOINTS.modules, responseType: "json" }),
@@ -244,11 +250,8 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     path: ENDPOINTS.scripting,
     responseType: "json",
     feature: "scripts",
-    normalize: (raw) => {
-      const obj = asRecord(raw);
-      if (!Array.isArray(obj.scripts)) throwParse("Expected {scripts: [...]}");
-      return { scripts: obj.scripts as unknown[] };
-    },
+    // Same schema as SurgeClient.getScripts — page parser parity.
+    normalize: (raw) => parseOrThrow(scriptingsSchema, raw, ENDPOINTS.scripting),
     summarize: (data) => data.scripts.length + " scripts",
   }),
   descriptor({ id: "scripting.evaluate", method: "POST", path: ENDPOINTS.scriptingEvaluate, responseType: "json" }),
@@ -257,12 +260,12 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
   // ── Profiles (Mac) ──────────────────────────────────────────
   descriptor({ id: "profiles.current", method: "GET", path: ENDPOINTS.profilesCurrent, responseType: "json" }),
   descriptor({ id: "profiles.reload", method: "POST", path: ENDPOINTS.profilesReload, responseType: "json" }),
-  descriptor({ id: "profiles.list", method: "GET", path: "/v1/profiles", responseType: "json", platforms: ["macos"], minVersion: "4.0.6" }),
+  descriptor({ id: "profiles.list", method: "GET", path: MAC_ENDPOINTS.profiles, responseType: "json", platforms: ["macos"], minVersion: "4.0.6", normalize: parseMacProfiles, summarize: (data) => `${data.length} profiles` }),
   descriptor({ id: "profiles.check", method: "POST", path: "/v1/profiles/check", responseType: "json", platforms: ["macos"], minVersion: "4.0.6" }),
   descriptor({ id: "profiles.switch", method: "POST", path: "/v1/profiles/switch", responseType: "json", platforms: ["macos"] }),
 
   // ── Devices (Mac, 4.0.6+) ───────────────────────────────────
-  descriptor({ id: "devices.list", method: "GET", path: "/v1/devices", responseType: "json", platforms: ["macos"], minVersion: "4.0.6" }),
+  descriptor({ id: "devices.list", method: "GET", path: MAC_ENDPOINTS.devices, responseType: "json", platforms: ["macos"], minVersion: "4.0.6", normalize: parseGatewayDevices, summarize: (data) => `${data.length} devices` }),
   descriptor({ id: "devices.update", method: "POST", path: "/v1/devices", responseType: "json", platforms: ["macos"], minVersion: "4.0.6" }),
   descriptor({ id: "devices.icon", method: "GET", path: "/v1/resources/devices-icon", responseType: "binary", platforms: ["macos"], minVersion: "4.0.6" }),
 
@@ -285,12 +288,27 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     responseType: "text",
     // Prometheus text format (iOS 5.22.0+ / Mac 6.9.0+) — NOT JSON.
     minVersion: "5.22.0",
+    minVersions: { ios: "5.22.0", macos: "6.9.0" },
   }),
+  descriptor({ id: "externalResources.list", method: "GET", path: "/v1/external_resources", responseType: "json", minVersions: { ios: "5.23.0", macos: "6.10.0" } }),
+  descriptor({
+    id: "geoip.get",
+    method: "GET",
+    path: ENDPOINTS.geoip,
+    responseType: "json",
+    minVersions: { ios: "5.23.0", macos: "6.10.0" },
+    // Same passthrough parser as SurgeClient.getGeoIp: the payload shape is
+    // not fixture-verified, so only the rendered fields are modelled.
+    normalize: (raw) => parseOrThrow(geoipResponseSchema, raw, ENDPOINTS.geoip),
+    summarize: (data) => data.country ?? data.iso ?? "0 geo fields",
+  }),
+  descriptor({ id: "features.systemProxy.set", method: "POST", path: MAC_ENDPOINTS.systemProxy, responseType: "json", platforms: ["macos"] }),
+  descriptor({ id: "features.enhancedMode.set", method: "POST", path: MAC_ENDPOINTS.enhancedMode, responseType: "json", platforms: ["macos"] }),
   descriptor({ id: "log.level", method: "POST", path: "/v1/log/level", responseType: "json" }),
   descriptor({ id: "mitm.ca", method: "GET", path: "/v1/mitm/ca", responseType: "binary" }),
   descriptor({ id: "engine.stop", method: "POST", path: "/v1/stop", responseType: "json", platforms: ["ios", "macos"] }),
-  descriptor({ id: "features.systemProxy", method: "GET", path: "/v1/features/system_proxy", responseType: "json", platforms: ["macos"] }),
-  descriptor({ id: "features.enhancedMode", method: "GET", path: "/v1/features/enhanced_mode", responseType: "json", platforms: ["macos"] }),
+  descriptor({ id: "features.systemProxy", method: "GET", path: MAC_ENDPOINTS.systemProxy, responseType: "json", platforms: ["macos"], normalize: parseMacFeature, summarize: (data) => data.enabled ? "开启" : "关闭" }),
+  descriptor({ id: "features.enhancedMode", method: "GET", path: MAC_ENDPOINTS.enhancedMode, responseType: "json", platforms: ["macos"], normalize: parseMacFeature, summarize: (data) => data.enabled ? "开启" : "关闭" }),
 ];
 
 function asRecord(raw: unknown): Record<string, unknown> {

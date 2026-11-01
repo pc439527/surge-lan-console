@@ -13,6 +13,7 @@ export interface RetentionSettings {
   trafficHourlyDays: number;
   jobRunsDays: number;
   notificationHistoryDays: number;
+  profileSnapshotsDays: number;
 }
 
 export const DEFAULT_RETENTION_SETTINGS: RetentionSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_RETENTION_SETTINGS: RetentionSettings = {
   trafficHourlyDays: 365,
   jobRunsDays: 30,
   notificationHistoryDays: 90,
+  profileSnapshotsDays: 365,
 };
 
 const BOUNDS: Record<keyof RetentionSettings, { min: number; max: number }> = {
@@ -33,6 +35,7 @@ const BOUNDS: Record<keyof RetentionSettings, { min: number; max: number }> = {
   trafficHourlyDays: { min: 30, max: 730 },
   jobRunsDays: { min: 7, max: 180 },
   notificationHistoryDays: { min: 30, max: 365 },
+  profileSnapshotsDays: { min: 7, max: 730 },
 };
 
 export class RetentionService {
@@ -112,13 +115,33 @@ export class RetentionService {
       this.database.execute("DELETE FROM job_runs WHERE created_at < ?", isoBefore(settings.jobRunsDays));
       this.database.execute("DELETE FROM notification_history WHERE created_at < ?", isoBefore(settings.notificationHistoryDays));
 
+      // Profile snapshots are content-hash deduplicated but each row can reach
+      // 2MB, so they still need an explicit bounded window. The default aligns
+      // with the widest existing window (hourly traffic rollups, 365 days).
+      this.database.execute("DELETE FROM profile_snapshots WHERE captured_at < ?", isoBefore(settings.profileSnapshotsDays));
+
       // Warning/error events are point-in-time notifications and never receive a
       // dedicated recovery event. Keep their cooldown state no longer than the
       // notification history window selected by the user.
+      //
+      // Stateful condition fingerprints (policy-node/job/device/dns/auth/
+      // profile) accumulate one row per entity per channel forever. Stale
+      // Active rows older than the history window can no longer produce a
+      // meaningful recovery (a still-failing entity simply raises a fresh
+      // Active notification), so they share the same window.
       this.database.execute(`
         DELETE FROM event_states
         WHERE updated_at < ?
-          AND (fingerprint LIKE 'event-warning:%' OR fingerprint LIKE 'event-error:%')
+          AND (
+            fingerprint LIKE 'event-warning:%'
+            OR fingerprint LIKE 'event-error:%'
+            OR fingerprint LIKE 'policy-node:%'
+            OR fingerprint LIKE 'job:%'
+            OR fingerprint LIKE 'device:%'
+            OR fingerprint LIKE 'dns:%'
+            OR fingerprint LIKE 'auth:%'
+            OR fingerprint LIKE 'profile:%'
+          )
       `, isoBefore(settings.notificationHistoryDays));
     });
   }

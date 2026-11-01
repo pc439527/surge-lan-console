@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatRecentRequestTime } from "./DashboardPage";
+import { formatRecentRequestTime } from "./dashboard-time";
 import { formatMsTimestamp } from "@/lib/format";
 
 /**

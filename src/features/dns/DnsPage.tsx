@@ -332,7 +332,7 @@ function DnsTrendCard({
       <CardHeader className="flex-row items-start justify-between gap-4">
         <div>
           <CardTitle>DNS 延迟趋势</CardTitle>
-          <p className="mt-1 text-xs text-text-tertiary">后台 DNS Health Check 的真实 `/v1/test/dns_delay` 结果，不是 Core→Surge API RTT。</p>
+          <p className="mt-1 text-xs text-text-tertiary">主线为后台 DNS Health Check 的真实 <code className="font-mono text-[11px] text-text-secondary">/v1/test/dns_delay</code> 结果；次线为采样时刻记录的 Core→Surge API RTT。</p>
         </div>
         <div className="flex rounded-[12px] border border-border bg-surface p-0.5">
           {(["24h", "7d"] as HealthAnalyticsRange[]).map((value) => (
@@ -361,7 +361,7 @@ function DnsTrendCard({
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
             <div className="min-w-0 rounded-[14px] border border-border/55 bg-surface-tertiary/20 p-3">
               <DnsSparkline points={points} />
-              <div className="mt-2 flex items-center justify-between gap-3 text-[10px] text-text-tertiary">
+              <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-text-tertiary">
                 <span>{new Date(points[0]!.sampledAt).toLocaleString()}</span>
                 <span>{new Date(latest!.sampledAt).toLocaleString()}</span>
               </div>
@@ -381,22 +381,45 @@ function DnsTrendCard({
 
 function DnsSparkline({ points }: { points: DnsTrendPoint[] }) {
   const values = points.map((point) => point.delayMs);
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
+  const apiValues = points.flatMap((point) => (point.apiLatencyMs === null ? [] : [point.apiLatencyMs]));
+  const hasApiLatency = apiValues.length > 0;
+  // One shared ms scale for both series so the lines stay comparable.
+  const max = Math.max(...values, ...apiValues, 1);
+  const min = Math.min(...values, ...apiValues, 0);
   const span = Math.max(1, max - min);
-  const coordinates = points.map((point, index) => {
-    const x = points.length === 1 ? 50 : index / (points.length - 1) * 100;
-    const y = 29 - ((point.delayMs - min) / span) * 26;
-    return `${x.toFixed(2)},${y.toFixed(2)}`;
-  }).join(" ");
+  const xFor = (index: number) => (points.length === 1 ? 50 : index / (points.length - 1) * 100);
+  const yFor = (value: number) => 29 - ((value - min) / span) * 26;
+  const coordinates = points.map((point, index) => `${xFor(index).toFixed(2)},${yFor(point.delayMs).toFixed(2)}`).join(" ");
+  const apiCoordinates = points
+    .map((point, index) => ({ point, index }))
+    .filter(({ point }) => point.apiLatencyMs !== null)
+    .map(({ point, index }) => `${xFor(index).toFixed(2)},${yFor(point.apiLatencyMs!).toFixed(2)}`)
+    .join(" ");
   const latest = points.at(-1)!;
 
   return (
-    <div className="text-accent" role="img" aria-label={`DNS 延迟趋势，共 ${points.length} 个采样，最近 ${Math.round(latest.delayMs)} 毫秒`}>
-      <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="h-28 w-full overflow-visible">
-        <line x1="0" y1="29" x2="100" y2="29" stroke="currentColor" strokeOpacity="0.12" vectorEffect="non-scaling-stroke" />
-        <polyline points={coordinates} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-      </svg>
+    <div>
+      <div
+        className="text-accent"
+        role="img"
+        aria-label={`DNS 延迟趋势，共 ${points.length} 个采样，最近 ${Math.round(latest.delayMs)} 毫秒${hasApiLatency ? "，附带 Core→Surge API RTT 对比线" : ""}`}
+      >
+        <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="h-28 w-full overflow-visible">
+          <line x1="0" y1="29" x2="100" y2="29" stroke="currentColor" strokeOpacity="0.12" vectorEffect="non-scaling-stroke" />
+          {hasApiLatency && (
+            <polyline points={apiCoordinates} fill="none" stroke="var(--chart-download)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke">
+              <title>API RTT（Core→Surge）</title>
+            </polyline>
+          )}
+          <polyline points={coordinates} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke">
+            <title>DNS 解析延迟</title>
+          </polyline>
+        </svg>
+      </div>
+      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
+        <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-sm bg-accent" />DNS 解析延迟</span>
+        {hasApiLatency && <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-sm bg-chart-download" />API RTT</span>}
+      </div>
     </div>
   );
 }
@@ -404,9 +427,9 @@ function DnsSparkline({ points }: { points: DnsTrendPoint[] }) {
 function TrendMetric({ label, value, detail }: { label: string; value: string; detail?: string }) {
   return (
     <div className="rounded-[12px] bg-surface-tertiary/45 px-3 py-2.5">
-      <p className="text-[10px] text-text-tertiary">{label}</p>
+      <p className="text-[11px] text-text-tertiary">{label}</p>
       <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-text-primary">{value}</p>
-      {detail && <p className="mt-0.5 truncate text-[10px] text-text-tertiary">{detail}</p>}
+      {detail && <p className="mt-0.5 truncate text-[11px] text-text-tertiary">{detail}</p>}
     </div>
   );
 }

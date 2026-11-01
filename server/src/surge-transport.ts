@@ -63,10 +63,30 @@ export class SurgeTransport {
     method: string,
     apiPath: string,
     body: Buffer | null = null,
-    headers: { accept?: string; contentType?: string } = {},
+    headers: { accept?: string; contentType?: string; mcpProtocolVersion?: string } = {},
     timeoutMs = DEFAULT_TIMEOUT_MS,
   ): Promise<SurgeProxyResult> {
     if (!apiPath.startsWith("/v1/") && apiPath !== "/v1") {
+      throw new CoreError("invalid_surge_path", 400, "仅允许访问 Surge /v1 API。");
+    }
+    // The raw path is forwarded to the device verbatim, so encoded separators
+    // and dot-segment traversals must be rejected here. Query strings may
+    // legitimately carry encoded values (e.g. group names) and are not touched.
+    const pathPortion = apiPath.split("?")[0] ?? "";
+    const encodedSeparator = /%2f|%5c/i.test(pathPortion);
+    const traversal = pathPortion.split("/").some((segment) => {
+      // Decode repeatedly (bounded): a doubly-encoded traversal (%252e%252e)
+      // must not survive as a literal the device might decode again. Undecodable
+      // sequences are rejected outright.
+      let decoded = segment;
+      for (let round = 0; round < 3 && decoded.includes("%"); round += 1) {
+        try { decoded = decodeURIComponent(decoded); }
+        catch { return true; }
+        if (decoded === ".." || decoded.includes("/") || decoded.includes("\\")) return true;
+      }
+      return decoded === "..";
+    });
+    if (encodedSeparator || traversal) {
       throw new CoreError("invalid_surge_path", 400, "仅允许访问 Surge /v1 API。");
     }
     const connection = credentials.connection;
@@ -87,6 +107,7 @@ export class SurgeTransport {
           Host: `${connection.host}:${connection.port}`,
           "X-Key": credentials.apiKey,
           Accept: headers.accept ?? "application/json",
+          ...(headers.mcpProtocolVersion ? { "MCP-Protocol-Version": headers.mcpProtocolVersion } : {}),
           ...(headers.contentType ? { "Content-Type": headers.contentType } : {}),
           ...(body ? { "Content-Length": body.length } : {}),
         },
@@ -97,7 +118,11 @@ export class SurgeTransport {
           const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           total += value.length;
           if (total > MAX_RESPONSE_BYTES) {
-            response.destroy(new Error("response too large"));
+            // Reject with the real cause before the destroyed socket reaches
+            // the request error path, which would misreport it as
+            // surge_unreachable.
+            response.destroy();
+            reject(new CoreError("response_too_large", 502, "Surge 响应超过 8MB 大小限制。"));
             return;
           }
           chunks.push(value);

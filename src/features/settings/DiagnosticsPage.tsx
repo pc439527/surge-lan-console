@@ -1,3 +1,4 @@
+import { McpCard } from "./McpCard";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -18,6 +19,8 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { useSurgeClient, useSurgeClientState } from "@/app/surge-client-context";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
+import { endpointVersionHint } from "@/api/capability";
+import { useCapabilitiesQuery } from "@/features/shared/capability";
 import { runApiDiagnostics, type DiagnosticsReport, type EndpointDiagnostic } from "./diagnostics";
 import { cn } from "@/lib/cn";
 
@@ -43,6 +46,7 @@ const STATE_META: Record<EndpointDiagnostic["state"], { label: string; variant: 
 export function DiagnosticsPage() {
   const { client, connection, demoMode } = useSurgeClientState();
   const surgeClient = useSurgeClient();
+  const capability = useCapabilitiesQuery();
   const [expanded, setExpanded] = useState<string | null>(null);
 
   const report = useMutation({
@@ -52,7 +56,7 @@ export function DiagnosticsPage() {
 
   if (!client) return <NoClientNotice page="API Diagnostics" />;
 
-  const run = () => report.mutate({});
+  const run = () => { surgeClient?.resetMacCapabilities(); report.mutate({}); };
 
   const data: DiagnosticsReport | undefined = report.data;
 
@@ -71,6 +75,8 @@ export function DiagnosticsPage() {
           {report.isPending ? "探测中…" : "运行诊断"}
         </Button>
       </header>
+
+      <McpCard />
 
       {!data && !report.isPending && (
         <Card>
@@ -104,6 +110,9 @@ export function DiagnosticsPage() {
             {data.endpoints.map((ep) => {
               const meta = STATE_META[ep.state];
               const isOpen = expanded === ep.endpoint;
+              // Wave-2 B5: for confirmed gaps, explain the version floor when
+              // the descriptor declares one and the device build is known.
+              const versionHint = ep.state === "unsupported" ? endpointVersionHint(ep.endpoint, capability.data) : null;
               return (
                 <div key={ep.endpoint} className="rounded-sm border border-border/50">
                   <button
@@ -114,6 +123,9 @@ export function DiagnosticsPage() {
                     <StateIcon state={ep.state} />
                     <span className="min-w-0 flex-1 font-mono text-[13px] text-text-primary">{ep.endpoint}</span>
                     <Badge variant={meta.variant} className="w-16 justify-center">{meta.label}</Badge>
+                    {versionHint && (
+                      <span className="hidden max-w-64 truncate text-[11px] text-warning xl:block">{versionHint}</span>
+                    )}
                     <span className="hidden w-40 truncate text-right text-xs text-text-tertiary sm:block">{ep.summary}</span>
                     <span className="w-14 text-right font-mono text-[11px] text-text-tertiary">
                       {ep.latencyMs === null ? "—" : `${ep.latencyMs}ms`}
@@ -130,6 +142,7 @@ export function DiagnosticsPage() {
                         <Detail label="Result" value={ep.summary} />
                         {ep.parseDetail && <Detail label="Reason" value={ep.parseDetail} />}
                         {ep.errorMessage && <Detail label="Error" value={ep.errorMessage} />}
+                        {versionHint && <Detail label="版本要求" value={versionHint} />}
                       </div>
                       {ep.raw !== undefined && (
                         <div className="mt-3">

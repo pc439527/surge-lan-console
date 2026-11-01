@@ -68,3 +68,17 @@ test("policy traffic ranks policies by total bytes", () => {
     db.close();
   }
 });
+
+// Synthetic contract scenario, not a captured Surge 6 device response.
+test("persistent policy counters remain incremental across engine restarts", () => {
+  const db = setup();
+  try {
+    sample(db, "before-restart", 3, [{ name: "Proxy", downloadBytes: 1000, uploadBytes: 500 }]);
+    sample(db, "after-restart", 2, [{ name: "Proxy", downloadBytes: 1100, uploadBytes: 550 }]);
+    sample(db, "later", 1, [{ name: "Proxy", downloadBytes: 1300, uploadBytes: 600 }]);
+    const [row] = new PolicyTrafficAnalyticsService(db, () => NOW).query("c1", "24h");
+    assert.equal(row.downloadBytes, 300);
+    assert.equal(row.uploadBytes, 100);
+    assert.equal(row.totalBytes, 400);
+  } finally { db.close(); }
+});

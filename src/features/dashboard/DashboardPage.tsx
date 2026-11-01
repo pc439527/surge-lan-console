@@ -1,3 +1,4 @@
+import { MacControls } from "@/features/mac/MacControls";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { TrafficChart } from "@/features/traffic/TrafficChart";
-import { formatEventTime, formatMsTimestamp, formatUptime } from "@/lib/format";
+import { formatEventTime, formatUptime } from "@/lib/format";
 import { BUILD_INFO } from "@/lib/version";
 import { normalizeEpoch } from "@/api/normalize";
 import { useSurgeClientState } from "@/app/surge-client-context";
@@ -25,7 +26,10 @@ import { useFeaturesQuery, useOutboundModeQuery } from "@/features/shared/querie
 import { useGroupSelectionsQuery } from "@/features/policies/policies-queries";
 import { coreApi } from "@/lib/core-api";
 import { OutboundModeControl } from "./OutboundModeControl";
+import { OutboundFallbackRow } from "./OutboundFallbackRow";
+import { NetworkEnvironmentCard } from "./NetworkEnvironmentCard";
 import type { DisplayEvent } from "./dashboard-queries";
+import { formatRecentRequestTime } from "./dashboard-time";
 import { buildDashboardHealth, type DashboardHealthTone } from "./dashboard-health";
 
 /**
@@ -93,7 +97,7 @@ export function DashboardPage() {
 
   const trafficHistory = useQuery({
     queryKey: ["core", "traffic-analytics", connectionId, "24h"],
-    queryFn: () => coreApi.getTrafficAnalytics(connectionId!, "24h"),
+    queryFn: ({ signal }) => coreApi.getTrafficAnalytics(connectionId!, "24h", { signal }),
     enabled: !!client && !!connectionId && !missingKey && !demoMode,
     staleTime: 4 * 60_000,
     refetchInterval: 5 * 60_000,
@@ -176,6 +180,7 @@ export function DashboardPage() {
         <div className="relative z-[1] mt-5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
           <Badge variant="info">
             {capability.data ? PLATFORM_LABEL[capability.data.platform] : "平台探测中…"}
+            {capability.data?.buildInfo && <span> · {capability.data.buildInfo.version} ({capability.data.buildInfo.build})</span>}
             {capability.data && !capability.data.platformDetected && <span className="text-[11px] text-text-tertiary"> · 手动指定</span>}
           </Badge>
           {healthItems.map((item) => (
@@ -186,6 +191,8 @@ export function DashboardPage() {
           {demoMode && <Badge variant="warning">DEMO</Badge>}
         </div>
       </section>
+
+      <MacControls />
 
       <MetricCards
         data={{
@@ -245,6 +252,7 @@ export function DashboardPage() {
               ))}
             </div>
             <StatusRow label="出站模式" value={outboundModeQuery.data?.toUpperCase() ?? "—"} mono />
+            <OutboundFallbackRow />
             <StatusRow
               label="平台"
               value={capability.data ? PLATFORM_LABEL[capability.data.platform] : "探测中…"}
@@ -308,6 +316,8 @@ export function DashboardPage() {
           )}
         </CardContent>
       </Card>
+
+      <NetworkEnvironmentCard />
 
       <div className="dashboard-secondary-grid grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
         <Card className="min-w-0 overflow-hidden">
@@ -426,15 +436,10 @@ function HistoricalTrafficNotice({ title, detail }: { title: string; detail: str
 
 /**
  * Dashboard recent-request time (Phase 16 P1, real-device review).
- * Surge returns startDate in Unix SECONDS on tvOS; feeding it straight into
- * new Date() treats seconds as milliseconds and lands in 1970 ("00:41:19").
- * normalizeEpoch handles seconds/ms; invalid/absent timestamps render "—".
+ * Moved to ./dashboard-time so this file stays a single-component module
+ * (react-refresh/only-export-components) — see that module for the tvOS
+ * epoch-seconds rationale.
  */
-export function formatRecentRequestTime(raw: number): string {
-  const ms = normalizeEpoch(raw);
-  if (ms === undefined) return "—";
-  return formatMsTimestamp(ms);
-}
 
 function WidgetError({ label }: { label: string }) {
   return (

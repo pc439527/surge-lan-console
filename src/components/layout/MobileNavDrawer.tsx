@@ -57,7 +57,7 @@ export function MobileNavDrawer() {
                       <item.icon className="h-[18px] w-[18px] shrink-0" />
                       <span>{item.label}</span>
                       {unsupported && (
-                        <span className="ml-auto shrink-0 rounded-pill border border-border bg-surface px-1.5 py-0.5 text-[10px] leading-none text-text-tertiary">
+                        <span className="ml-auto shrink-0 rounded-pill border border-border bg-surface px-1.5 py-0.5 text-[11px] leading-none text-text-tertiary">
                           不可用
                         </span>
                       )}

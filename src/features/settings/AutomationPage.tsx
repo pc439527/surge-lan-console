@@ -1,27 +1,50 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Clock3, Loader2, Play, RefreshCw, RotateCcw } from "lucide-react";
+import { Check, Clock3, Download, History, Loader2, Play, RefreshCw, RotateCcw, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/Drawer";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
+import { ErrorStateView } from "@/components/data-state";
 import {
   CoreApiError,
   coreApi,
   type BackupInfo,
   type BackupValidation,
+  type JobConfig,
   type ScheduledJob,
 } from "@/lib/core-api";
 import { useConnectionStore } from "@/stores/connection-store";
 import { RetentionCard } from "./RetentionCard";
+import { TrafficThresholdCard } from "./TrafficThresholdCard";
 
 const JOBS_KEY = ["core", "automation", "jobs"] as const;
 const RUNS_KEY = ["core", "automation", "runs"] as const;
 const BACKUPS_KEY = ["core", "backups"] as const;
+const BACKUP_SETTINGS_KEY = ["core", "backups", "settings"] as const;
+const BACKUP_COUNT_MIN = 3;
+const BACKUP_COUNT_MAX = 100;
+// dns-health config fallbacks when the job has no stored config yet.
+const DNS_HEALTH_DEFAULT_CONFIG: JobConfig = { domains: ["www.apple.com"], thresholdMs: 500 };
+const DNS_HEALTH_DOMAIN_LIMIT = 5;
+const DNS_HEALTH_THRESHOLD_MIN = 50;
+const DNS_HEALTH_THRESHOLD_MAX = 5000;
 const RUNS_PREVIEW_LIMIT = 20;
+// Per-job drilldown drawer (GET /api/automation/runs?jobId=…).
+const RUNS_DRILLDOWN_LIMIT = 50;
 // Phase 16 P2 review: ONE runs query (up to the API cap) doubles as the
 // per-job "上次成功/上次失败" source — no N+1 polling per JobRow.
 const RUNS_WINDOW_LIMIT = 500;
@@ -96,6 +119,7 @@ export function AutomationPage() {
         </Card>
         <aside className="space-y-5 xl:sticky xl:top-20">
           <BackupCard backups={backups.data ?? []} loading={backups.isLoading} onChanged={refresh} />
+          <TrafficThresholdCard />
           <RetentionCard />
           <Card>
             <CardHeader>
@@ -140,7 +164,27 @@ export function AutomationPage() {
 }
 
 function BackupCard({ backups, loading, onChanged }: { backups: BackupInfo[]; loading: boolean; onChanged: () => Promise<void> }) {
+  const queryClient = useQueryClient();
   const [validations, setValidations] = useState<Record<string, BackupValidation>>({});
+  // Backup id + validated SHA-256 captured before the confirmation dialog.
+  const [restoreTarget, setRestoreTarget] = useState<{ backup: BackupInfo; sha256: string } | null>(null);
+  // Wave-4: retention cap (GET/PUT /api/automation/backups/settings, 3..100).
+  const settings = useQuery({ queryKey: BACKUP_SETTINGS_KEY, queryFn: coreApi.getBackupSettings, staleTime: 60_000 });
+  const [maxDraft, setMaxDraft] = useState("");
+  useEffect(() => {
+    if (settings.data) setMaxDraft(String(settings.data.maxBackups));
+  }, [settings.data]);
+  const parsedMax = Number(maxDraft.trim());
+  const maxInvalid = maxDraft.trim() === "" || !Number.isInteger(parsedMax) || parsedMax < BACKUP_COUNT_MIN || parsedMax > BACKUP_COUNT_MAX;
+  const saveMax = useMutation({
+    mutationFn: (max: number) => coreApi.updateBackupSettings(max),
+    onSuccess: async () => {
+      toast.success("备份保留数量已保存");
+      // PUT response is not trusted — refetch the GET envelope.
+      await queryClient.invalidateQueries({ queryKey: BACKUP_SETTINGS_KEY });
+    },
+    onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "保存备份保留数量失败"),
+  });
   const create = useMutation({
     mutationFn: coreApi.createBackup,
     onSuccess: async (result) => {
@@ -186,12 +230,7 @@ function BackupCard({ backups, loading, onChanged }: { backups: BackupInfo[]; lo
       toast.error(`备份校验失败：${validation.quickCheck}`);
       return;
     }
-
-    const confirmed = window.confirm(
-      `确认恢复此 SQLite 备份？\n\n${backup.id}\n\n恢复前会自动创建当前数据库的安全恢复点；随后 Core 会停止并重启。恢复完成后，数据 PIN、连接与历史数据都以该备份中的状态为准。`,
-    );
-    if (!confirmed) return;
-    restore.mutate({ id: backup.id, expectedSha256: validation.sha256 });
+    setRestoreTarget({ backup, sha256: validation.sha256 });
   };
 
   return (
@@ -199,7 +238,7 @@ function BackupCard({ backups, loading, onChanged }: { backups: BackupInfo[]; lo
       <CardHeader className="flex-row items-start justify-between gap-3">
         <div>
           <CardTitle>SQLite 备份</CardTitle>
-          <p className="mt-1 text-xs leading-5 text-text-tertiary">Online Backup · 自动 quick_check · 最近保留 30 份</p>
+          <p className="mt-1 text-xs leading-5 text-text-tertiary">Online Backup · 自动 quick_check · 最近保留 {settings.data?.maxBackups ?? "…"} 份</p>
         </div>
         <Button size="sm" variant="secondary" disabled={create.isPending || restore.isPending} onClick={() => create.mutate()}>
           {create.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
@@ -224,6 +263,18 @@ function BackupCard({ backups, loading, onChanged }: { backups: BackupInfo[]; lo
                     <span className="truncate font-mono text-[11px] text-text-secondary">{backup.id}</span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    {/* Session cookie rides same-origin navigation — a plain
+                        anchor download, no fetch/blob round-trip needed. */}
+                    <Button size="sm" variant="ghost" asChild>
+                      <a
+                        href={`/api/automation/backups/${encodeURIComponent(backup.id)}/download`}
+                        download
+                        title="下载此备份文件"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        下载
+                      </a>
+                    </Button>
                     <Button size="sm" variant="ghost" disabled={validating || restore.isPending} onClick={() => validate.mutate(backup.id)}>
                       {validating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                       校验
@@ -252,10 +303,67 @@ function BackupCard({ backups, loading, onChanged }: { backups: BackupInfo[]; lo
           })}
           {backups.length > 8 && <p className="pt-3 text-center text-[11px] text-text-tertiary">仅显示最近 8 份，共 {backups.length} 份</p>}
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[12px] border border-border/50 px-3 py-2.5">
+          <span className="text-[13px] font-medium text-text-primary">备份保留数量</span>
+          {settings.isError ? (
+            <span className="flex items-center gap-2 text-xs text-danger">
+              无法读取备份设置。
+              <Button size="sm" variant="ghost" onClick={() => settings.refetch()}>重试</Button>
+            </span>
+          ) : settings.data ? (
+            <>
+              <Input
+                className="h-8 w-24"
+                type="number"
+                min={BACKUP_COUNT_MIN}
+                max={BACKUP_COUNT_MAX}
+                value={maxDraft}
+                onChange={(event) => setMaxDraft(event.target.value)}
+                aria-label="备份保留数量"
+              />
+              <span className="text-xs text-text-tertiary">份（{BACKUP_COUNT_MIN}–{BACKUP_COUNT_MAX}）</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={maxInvalid || saveMax.isPending}
+                onClick={() => saveMax.mutate(parsedMax)}
+                aria-label="保存备份保留数量"
+              >
+                {saveMax.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}保存
+              </Button>
+              {maxInvalid && <p className="w-full text-[11px] text-warning">保留数量需为 {BACKUP_COUNT_MIN}–{BACKUP_COUNT_MAX} 的整数。</p>}
+            </>
+          ) : (
+            <span className="text-xs text-text-tertiary">加载设置…</span>
+          )}
+        </div>
         <div className="mt-3 rounded-[12px] border border-warning/25 bg-warning/[0.045] px-3 py-2.5 text-[11px] leading-4 text-text-tertiary">
           恢复属于破坏性操作：Core 会重新校验 SHA-256 / quick_check / schema，自动创建“恢复点”，关闭 SQLite 后原子替换，并由容器自动重启。恢复后的数据密码与配置以备份内容为准。
         </div>
       </CardContent>
+
+      <Dialog open={restoreTarget !== null} onOpenChange={(open) => !open && setRestoreTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>恢复此 SQLite 备份？</DialogTitle>
+            <DialogDescription>
+              恢复前会自动创建当前数据库的安全恢复点；随后 Core 会停止并重启。恢复完成后，数据 PIN、连接与历史数据都以该备份中的状态为准。
+            </DialogDescription>
+          </DialogHeader>
+          <p className="break-all rounded-[10px] bg-surface-tertiary/45 px-3 py-2 font-mono text-[11px] text-text-secondary">{restoreTarget?.backup.id}</p>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setRestoreTarget(null)}>取消</Button>
+            <Button
+              variant="destructive"
+              disabled={restore.isPending}
+              onClick={() => restoreTarget && restore.mutate({ id: restoreTarget.backup.id, expectedSha256: restoreTarget.sha256 })}
+            >
+              {restore.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+              确认恢复
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
@@ -273,7 +381,21 @@ interface JobRunSummary {
 
 function JobRow({ job, connectionName, runSummary, onChanged }: { job: ScheduledJob; connectionName: string; runSummary: JobRunSummary; onChanged: () => Promise<void> }) {
   const [interval, setIntervalValue] = useState(String(job.intervalSeconds));
-  const update = useMutation({ mutationFn: (input: { enabled?: boolean; intervalSeconds?: number }) => coreApi.updateJob(job.id, input), onSuccess: onChanged, onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "更新任务失败") });
+  const [confirmEnable, setConfirmEnable] = useState(false);
+  // Per-job runs drilldown; fetched only while the drawer is open.
+  const [runsOpen, setRunsOpen] = useState(false);
+  // Wave-4: dns-health config editor; drafts are (re)loaded when it opens.
+  const [configOpen, setConfigOpen] = useState(false);
+  const [domainsDraft, setDomainsDraft] = useState("");
+  const [thresholdDraft, setThresholdDraft] = useState("");
+  const runsQuery = useQuery({
+    queryKey: [...RUNS_KEY, "job", job.id] as const,
+    queryFn: () => coreApi.listJobRuns(RUNS_DRILLDOWN_LIMIT, job.id),
+    enabled: runsOpen,
+    staleTime: 30_000,
+    refetchInterval: false,
+  });
+  const update = useMutation({ mutationFn: (input: { enabled?: boolean; intervalSeconds?: number; config?: JobConfig }) => coreApi.updateJob(job.id, input), onSuccess: onChanged, onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "更新任务失败") });
   const run = useMutation({ mutationFn: () => coreApi.runJob(job.id), onSuccess: async () => { toast.success(`${jobLabel(job.type)} 执行完成`); await onChanged(); }, onError: (error) => toast.error(error instanceof CoreApiError ? error.message : "任务执行失败") });
   // Phase 16 P2 review: per-job "上次成功/失败" comes from the SINGLE windowed
   // runs query aggregated in the parent — no per-row polling (N+1).
@@ -285,12 +407,25 @@ function JobRow({ job, connectionName, runSummary, onChanged }: { job: Scheduled
   // Enabling it requires an explicit confirmation — never a silent toggle.
   const toggleEnabled = (enabled: boolean) => {
     if (enabled && job.type === "profile-reload") {
-      const confirmed = window.confirm(
-        "Profile Reload 会对 Surge 执行真实写操作：POST /v1/profiles/reload 将重新加载当前配置文件。\n\n它与「配置快照」（只读抓取 + SHA-256，不修改 Surge）不同。只有在你确认需要刷新设备配置时才应启用。",
-      );
-      if (!confirmed) return;
+      setConfirmEnable(true);
+      return;
     }
     update.mutate({ enabled });
+  };
+
+  const openConfigEditor = () => {
+    const config = job.config ?? DNS_HEALTH_DEFAULT_CONFIG;
+    setDomainsDraft(config.domains.join(", "));
+    setThresholdDraft(String(config.thresholdMs));
+    setConfigOpen(true);
+  };
+
+  const configDomains = parseDomainList(domainsDraft);
+  const configThreshold = Number(thresholdDraft.trim());
+  const configInvalidReason = dnsConfigInvalidReason(domainsDraft, thresholdDraft);
+  const saveConfig = () => {
+    if (configInvalidReason || configDomains.length === 0) return;
+    update.mutate({ config: { domains: configDomains, thresholdMs: configThreshold } }, { onSuccess: () => setConfigOpen(false) });
   };
 
   return (
@@ -309,6 +444,10 @@ function JobRow({ job, connectionName, runSummary, onChanged }: { job: Scheduled
           <Button size="sm" variant="secondary" disabled={update.isPending} onClick={() => update.mutate({ intervalSeconds: Number(interval) })}><Check className="h-3.5 w-3.5" />保存频率</Button>
         </div>
         <Button size="sm" variant="ghost" disabled={run.isPending} onClick={() => run.mutate()}>{run.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}立即运行</Button>
+        <Button size="sm" variant="ghost" onClick={() => setRunsOpen(true)}><History className="h-3.5 w-3.5" />运行史</Button>
+        {job.type === "dns-health" && (
+          <Button size="sm" variant="ghost" onClick={openConfigEditor}><Settings2 className="h-3.5 w-3.5" />设置</Button>
+        )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
         <span>上次成功：{lastSuccessAt ? new Date(lastSuccessAt).toLocaleString() : "—"}</span>
@@ -321,8 +460,130 @@ function JobRow({ job, connectionName, runSummary, onChanged }: { job: Scheduled
           <p className="mt-0.5">它与「配置快照」（只读抓取 + SHA-256，不修改 Surge 任何状态）不同。启用时请确认设备在线、当前配置可回退。</p>
         </div>
       )}
+
+      <Drawer open={runsOpen} onOpenChange={setRunsOpen}>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>{jobLabel(job.type)} · 运行史</DrawerTitle>
+            <DrawerDescription>最近 {RUNS_DRILLDOWN_LIMIT} 条该任务的运行记录（GET /api/automation/runs?jobId={job.id}）。</DrawerDescription>
+          </DrawerHeader>
+          <DrawerBody>
+            {runsQuery.isPending ? (
+              <div className="space-y-2">
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+              </div>
+            ) : runsQuery.isError ? (
+              <ErrorStateView error={runsQuery.error} api="/api/automation/runs" compact onRetry={() => runsQuery.refetch()} />
+            ) : (runsQuery.data?.length ?? 0) === 0 ? (
+              <p className="py-6 text-center text-sm text-text-secondary">该任务暂无运行记录。</p>
+            ) : (
+              <div className="divide-y divide-border/50">
+                {runsQuery.data!.map((run) => (
+                  <div key={run.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusBadge status={run.status} />
+                      <span className="font-mono text-[11px] text-text-tertiary">{run.durationMs}ms</span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-text-tertiary">
+                      {new Date(run.startedAt).toLocaleString()} → {new Date(run.finishedAt).toLocaleString()}
+                    </p>
+                    {run.message && <p className="mt-1 break-words text-[11px] text-danger">{run.message}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </DrawerBody>
+        </DrawerContent>
+      </Drawer>
+
+      <Dialog open={confirmEnable} onOpenChange={setConfirmEnable}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>启用 Profile Reload？</DialogTitle>
+            <DialogDescription>
+              Profile Reload 会对 Surge 执行真实写操作：POST /v1/profiles/reload 将重新加载当前配置文件。它与「配置快照」（只读抓取 + SHA-256，不修改 Surge）不同。只有在你确认需要刷新设备配置时才应启用。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirmEnable(false)}>取消</Button>
+            <Button variant="destructive" onClick={() => { setConfirmEnable(false); update.mutate({ enabled: true }); }}>确认启用</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={configOpen} onOpenChange={(open) => !update.isPending && setConfigOpen(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>DNS Health Check 设置</DialogTitle>
+            <DialogDescription>配置探测域名与延迟阈值；保存后由 Core 调度用于下一次执行。</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-text-primary">探测域名</span>
+              <Input
+                value={domainsDraft}
+                onChange={(event) => setDomainsDraft(event.target.value)}
+                placeholder="www.apple.com, www.baidu.com"
+                aria-label="探测域名（逗号分隔）"
+              />
+              <span className="block text-xs text-text-tertiary">逗号分隔，{DNS_HEALTH_DOMAIN_LIMIT} 个以内。</span>
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-text-primary">延迟阈值（毫秒）</span>
+              <Input
+                className="w-32"
+                type="number"
+                min={DNS_HEALTH_THRESHOLD_MIN}
+                max={DNS_HEALTH_THRESHOLD_MAX}
+                value={thresholdDraft}
+                onChange={(event) => setThresholdDraft(event.target.value)}
+                aria-label="延迟阈值（毫秒）"
+              />
+              <span className="block text-xs text-text-tertiary">{DNS_HEALTH_THRESHOLD_MIN}–{DNS_HEALTH_THRESHOLD_MAX} ms，超过阈值视为性能异常。</span>
+            </label>
+            {configInvalidReason && <p className="text-[11px] text-warning">{configInvalidReason}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" disabled={update.isPending} onClick={() => setConfigOpen(false)}>取消</Button>
+            <Button disabled={Boolean(configInvalidReason) || update.isPending} onClick={saveConfig}>
+              {update.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
+}
+
+/** Split a comma-separated draft (CN or ASCII commas) into trimmed, non-empty domains. */
+function parseDomainList(raw: string): string[] {
+  return raw.split(/[,，]/).map((domain) => domain.trim()).filter(Boolean);
+}
+
+/** Hostname check: no scheme / path / spaces; dot-separated label characters only. */
+function isValidDomainName(value: string): boolean {
+  return value.length <= 253 &&
+    !/\s/.test(value) &&
+    !value.includes("://") &&
+    !value.includes("/") &&
+    /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/.test(value);
+}
+
+/** Client-side gate for the dns-health config editor; null when the draft is saveable. */
+function dnsConfigInvalidReason(domainsDraft: string, thresholdDraft: string): string | null {
+  const domains = parseDomainList(domainsDraft);
+  if (domains.length === 0) return "请至少填写 1 个探测域名。";
+  if (domains.length > DNS_HEALTH_DOMAIN_LIMIT) return `最多 ${DNS_HEALTH_DOMAIN_LIMIT} 个探测域名。`;
+  const invalid = domains.find((domain) => !isValidDomainName(domain));
+  if (invalid) return `域名格式无效：${invalid}（不应包含协议、路径或空格）。`;
+  const threshold = Number(thresholdDraft.trim());
+  if (!Number.isInteger(threshold) || threshold < DNS_HEALTH_THRESHOLD_MIN || threshold > DNS_HEALTH_THRESHOLD_MAX) {
+    return `延迟阈值需为 ${DNS_HEALTH_THRESHOLD_MIN}–${DNS_HEALTH_THRESHOLD_MAX} 的整数（毫秒）。`;
+  }
+  return null;
 }
 
 function jobLabel(type: string): string {
@@ -336,6 +597,7 @@ function jobLabel(type: string): string {
     "profile-reload": "Profile Reload",
     "daily-digest": "Daily Digest",
     "database-backup": "SQLite Backup",
+    "update-check": "Update Check",
   };
   return labels[type] ?? type;
 }
@@ -351,6 +613,7 @@ function jobMinInterval(type: string): number {
     "profile-reload": 300,
     "daily-digest": 3600,
     "database-backup": 3600,
+    "update-check": 3600,
   };
   return minimums[type] ?? 30;
 }

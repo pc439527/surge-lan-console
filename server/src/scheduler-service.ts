@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { BackupService } from "./backup-service.js";
+import { formatBytes } from "./bytes.js";
 import type { AppDatabase } from "./database.js";
 import type { ConnectionService } from "./connection-service.js";
 import {
-  DNS_HIGH_LATENCY_MS,
-  dnsHealthDomainFromConfig,
+  type DnsHealthConfig,
+  dnsHealthConfigFromJob,
   parseDnsDelayMs,
+  validateDnsHealthConfig,
 } from "./dns-health.js";
 import type { EventBus } from "./event-bus.js";
 import { parseSurgeEvents } from "./event-collector.js";
 import { CoreError } from "./errors.js";
-import { collectNodeQuality } from "./node-quality-collector.js";
+import { collectNodeQuality, parseNodeQualitySnapshot } from "./node-quality-collector.js";
 import { parsePolicyTrafficMetrics } from "./policy-traffic.js";
 import { ProfileHistoryService } from "./profile-history.js";
 import { RetentionService } from "./retention-service.js";
@@ -18,8 +21,10 @@ import type { RuntimeVault } from "./runtime-vault.js";
 import { parseRuntimeMetrics, uptimeFromTraffic } from "./runtime-metrics.js";
 import type { SurgeTransport, SurgeProxyResult } from "./surge-transport.js";
 import { TrafficAnalyticsService } from "./traffic-analytics.js";
+import { TrafficThresholdService } from "./traffic-threshold.js";
+import type { UpdateCheckService } from "./update-check-service.js";
 
-export type JobType = "device-heartbeat" | "metrics" | "events" | "dns-health" | "node-health" | "profile-snapshot" | "profile-reload" | "daily-digest" | "database-backup";
+export type JobType = "device-heartbeat" | "metrics" | "events" | "dns-health" | "node-health" | "profile-snapshot" | "profile-reload" | "daily-digest" | "database-backup" | "update-check";
 
 interface JobRow {
   id: string;
@@ -46,6 +51,8 @@ export interface ScheduledJob {
   intervalSeconds: number;
   nextRunAt: string;
   lastRunAt: string | null;
+  /** Parsed job config; currently only the dns-health job defines one. */
+  config?: DnsHealthConfig;
 }
 
 export interface JobRun {
@@ -78,10 +85,14 @@ const MIN_INTERVAL: Record<JobType, number> = {
   "profile-reload": 300,
   "daily-digest": 3600,
   "database-backup": 3600,
+  "update-check": 3600,
 };
+
+const UPDATE_CHECK_STATUS_KEY = "update-check.last-status.v1";
 
 const EVENT_CURSOR_LIMIT = 400;
 const EVENT_WINDOW_LIMIT = 200;
+const MAX_SAMPLE_CHARS = 2_000_000;
 const RUNTIME_SAMPLE_INTERVAL_MS = 5 * 60_000;
 const RUNTIME_UNSUPPORTED_RETRY_MS = 6 * 60 * 60_000;
 
@@ -102,6 +113,8 @@ export class SchedulerService {
     private readonly surge: SurgeTransport,
     private readonly events: EventBus,
     private readonly runtimeVault: RuntimeVault,
+    private readonly updateCheck: UpdateCheckService | null = null,
+    private readonly trafficThresholds: TrafficThresholdService = new TrafficThresholdService(database, events),
   ) {
     this.retention = new RetentionService(database);
     this.trafficAnalytics = new TrafficAnalyticsService(database);
@@ -114,6 +127,7 @@ export class SchedulerService {
     this.ensureDefaultsForAll();
     this.ensureDailyDigest();
     this.ensureDatabaseBackup();
+    this.ensureUpdateCheck();
     this.retention.runIfDue();
     this.timer = setInterval(() => { void this.tick(); }, 1_000);
     this.timer.unref();
@@ -151,17 +165,26 @@ export class SchedulerService {
     return rows.map((row) => ({ id: row.id, jobId: row.job_id, status: row.status, startedAt: row.started_at, finishedAt: row.finished_at, durationMs: row.duration_ms, message: row.message }));
   }
 
-  updateJob(id: string, input: { enabled?: boolean; intervalSeconds?: number }): ScheduledJob {
+  updateJob(id: string, input: { enabled?: boolean; intervalSeconds?: number; config?: unknown }): ScheduledJob {
     const row = this.requireJob(id);
     const interval = input.intervalSeconds ?? row.interval_seconds;
     const minimum = MIN_INTERVAL[row.type];
     if (!Number.isInteger(interval) || interval < minimum || interval > 604_800) {
       throw new CoreError("invalid_job_interval", 400, `${row.type} 最小间隔为 ${minimum} 秒，最大为 7 天。`);
     }
+    // Per-job config is only defined for dns-health; other types must not
+    // silently swallow a config object they would never read.
+    let configJson = row.config_json;
+    if (input.config !== undefined) {
+      if (row.type !== "dns-health") {
+        throw new CoreError("invalid_job_config", 400, "该任务类型不支持自定义配置。");
+      }
+      configJson = JSON.stringify(validateDnsHealthConfig(input.config));
+    }
     const enabled = input.enabled === undefined ? row.enabled : Number(input.enabled);
     this.database.execute(`
-      UPDATE scheduled_jobs SET enabled = ?, interval_seconds = ?, next_run_at = ?, updated_at = ? WHERE id = ?
-    `, enabled, interval, new Date(Date.now() + interval * 1000).toISOString(), new Date().toISOString(), id);
+      UPDATE scheduled_jobs SET enabled = ?, interval_seconds = ?, config_json = ?, next_run_at = ?, updated_at = ? WHERE id = ?
+    `, enabled, interval, configJson, new Date(Date.now() + interval * 1000).toISOString(), new Date().toISOString(), id);
     return this.publicJob(this.requireJob(id));
   }
 
@@ -173,6 +196,11 @@ export class SchedulerService {
 
   private async tick(): Promise<void> {
     this.retention.runIfDue();
+    // Intentional conservative gate (AGENTS.md): ALL jobs — including DEK-free
+    // ones like database-backup and daily-digest — pause while the vault is
+    // locked. After Immediate Lock or a Core restart, protected work resumes
+    // on the next unlock; runs are not backfilled as "skipped" records, which
+    // would spam job history and notifications on every unlock cycle.
     if (!this.runtimeVault.isUnlocked()) {
       this.announcedUnlock = false;
       return;
@@ -216,9 +244,17 @@ export class SchedulerService {
           INSERT INTO job_runs(id, job_id, status, started_at, finished_at, duration_ms, message, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `, run.id, run.jobId, run.status, run.startedAt, run.finishedAt, run.durationMs, run.message?.slice(0, 1000) ?? null, finishedAt);
+        // A manual run must not postpone the regular cadence: keep the planned
+        // next_run_at unless it already elapsed while the job was running, in
+        // which case push it one interval out so the tick does not re-trigger
+        // immediately. Scheduled runs still advance completion + interval.
+        const plannedNext = new Date(job.next_run_at).getTime();
+        const nextRunAt = manual && plannedNext > finished
+          ? new Date(plannedNext).toISOString()
+          : new Date(finished + job.interval_seconds * 1000).toISOString();
         this.database.execute(`
           UPDATE scheduled_jobs SET last_run_at = ?, next_run_at = ?, updated_at = ? WHERE id = ?
-        `, finishedAt, new Date(finished + job.interval_seconds * 1000).toISOString(), finishedAt, job.id);
+        `, finishedAt, nextRunAt, finishedAt, job.id);
       });
       this.running.delete(job.id);
     }
@@ -231,6 +267,11 @@ export class SchedulerService {
     if (job.type === "database-backup") {
       if (!this.backups) throw new CoreError("backup_unavailable", 409, "当前数据库不支持持久化备份。");
       await this.backups.create(manual ? "manual" : "scheduled");
+      return;
+    }
+    if (job.type === "update-check") {
+      if (!this.updateCheck) throw new CoreError("update_check_unavailable", 409, "更新检查服务不可用。");
+      await this.runUpdateCheck();
       return;
     }
     if (!job.connection_id) throw new CoreError("job_connection_missing", 409, "任务缺少连接。");
@@ -284,69 +325,75 @@ export class SchedulerService {
   private async runDnsHealth(job: JobRow, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<void> {
     const connectionId = job.connection_id;
     if (!connectionId) throw new CoreError("job_connection_missing", 409, "DNS 健康检查缺少连接。");
-    const domain = dnsHealthDomainFromConfig(job.config_json);
+    const config = dnsHealthConfigFromJob(job.config_json);
 
     try {
       const cache = await this.surge.request(credentials, "GET", "/v1/dns", null, {}, 5_000);
       if (cache.statusCode < 200 || cache.statusCode >= 300) {
         throw new CoreError("dns_http_error", 502, `DNS API 返回 HTTP ${cache.statusCode}。`);
       }
-      this.storeSample(connectionId, "dns", cache.body);
 
-      const requestBody = Buffer.from(JSON.stringify({ domain }));
-      const result = await this.surge.request(
-        credentials,
-        "POST",
-        "/v1/test/dns_delay",
-        requestBody,
-        { contentType: "application/json" },
-        10_000,
-      );
-      if (result.statusCode < 200 || result.statusCode >= 300) {
-        throw new CoreError("dns_delay_http_error", 502, `DNS Delay API 返回 HTTP ${result.statusCode}。`);
-      }
+      for (const domain of config.domains) {
+        const requestBody = Buffer.from(JSON.stringify({ domain }));
+        const result = await this.surge.request(
+          credentials,
+          "POST",
+          "/v1/test/dns_delay",
+          requestBody,
+          { contentType: "application/json" },
+          10_000,
+        );
+        if (result.statusCode < 200 || result.statusCode >= 300) {
+          throw new CoreError("dns_delay_http_error", 502, `DNS Delay API 返回 HTTP ${result.statusCode}。`);
+        }
 
-      const delayMs = parseDnsDelayMs(result.body);
-      this.storeSample(
-        connectionId,
-        "dns-health",
-        Buffer.from(JSON.stringify({
-          domain,
-          delayMs,
-          apiLatencyMs: result.latencyMs,
-          measuredAt: new Date().toISOString(),
-        })),
-      );
-
-      if (delayMs > DNS_HIGH_LATENCY_MS) {
-        this.events.publish({
-          type: "dns-high-latency",
-          fingerprint: `dns:${connectionId}`,
-          title: "DNS 解析延迟过高",
-          body: `${credentials.connection.name} · ${domain} · ${delayMs}ms`,
-          severity: "warning",
+        const delayMs = parseDnsDelayMs(result.body);
+        this.storeSample(
           connectionId,
-        });
-      } else {
-        this.events.publish({
-          type: "dns-recovery",
-          fingerprint: `dns:${connectionId}`,
-          title: "DNS 状态恢复",
-          body: `${credentials.connection.name} · ${domain} · ${delayMs}ms`,
-          severity: "info",
-          recovery: true,
-          connectionId,
-        });
+          "dns-health",
+          Buffer.from(JSON.stringify({
+            domain,
+            delayMs,
+            apiLatencyMs: result.latencyMs,
+            measuredAt: new Date().toISOString(),
+          })),
+        );
+
+        // Per-domain fingerprints keep recovery state independent when one
+        // connection monitors several domains.
+        const fingerprint = `dns:${connectionId}:${domain}`;
+        if (delayMs > config.thresholdMs) {
+          this.events.publish({
+            type: "dns-high-latency",
+            fingerprint,
+            title: "DNS 解析延迟过高",
+            body: `${credentials.connection.name} · ${domain} · ${delayMs}ms`,
+            severity: "warning",
+            connectionId,
+          });
+        } else {
+          this.events.publish({
+            type: "dns-recovery",
+            fingerprint,
+            title: "DNS 状态恢复",
+            body: `${credentials.connection.name} · ${domain} · ${delayMs}ms`,
+            severity: "info",
+            recovery: true,
+            connectionId,
+          });
+        }
       }
     } catch (error) {
-      this.events.publish({
-        type: "dns-failure",
-        fingerprint: `dns:${connectionId}`,
-        title: "DNS 检查失败",
-        body: `${credentials.connection.name} · ${domain} 无法完成 DNS 延迟测试。`,
-        severity: "error",
-        connectionId,
-      });
+      for (const domain of config.domains) {
+        this.events.publish({
+          type: "dns-failure",
+          fingerprint: `dns:${connectionId}:${domain}`,
+          title: "DNS 检查失败",
+          body: `${credentials.connection.name} · ${domain} 无法完成 DNS 延迟测试。`,
+          severity: "error",
+          connectionId,
+        });
+      }
       throw error;
     }
   }
@@ -395,7 +442,22 @@ export class SchedulerService {
     if (result.statusCode < 200 || result.statusCode >= 300) {
       throw new CoreError("profile_snapshot_http_error", 502, `配置快照读取返回 HTTP ${result.statusCode}。`);
     }
-    this.profileHistory.capture(connectionId, result.body, source);
+    // Compare against the previous snapshot BEFORE the capture inserts: the
+    // very first snapshot is the baseline and must not notify.
+    const previous = this.database.queryOne<{ sha256: string }>(`
+      SELECT sha256 FROM profile_snapshots WHERE connection_id = ? ORDER BY captured_at DESC LIMIT 1
+    `, connectionId);
+    const captured = this.profileHistory.capture(connectionId, result.body, source);
+    if (previous && captured.snapshot.sha256 !== previous.sha256) {
+      this.events.publish({
+        type: "profile-changed",
+        fingerprint: `profile-change:${connectionId}`,
+        title: "配置已变更",
+        body: `${credentials.connection.name} 配置已更新（sha256 ${captured.snapshot.sha256.slice(0, 12)}）。`,
+        severity: "info",
+        connectionId,
+      });
+    }
   }
 
   private async runProfileReload(connectionId: string, credentials: Parameters<SurgeTransport["request"]>[0]): Promise<void> {
@@ -472,6 +534,7 @@ export class SchedulerService {
     const sampledAt = Date.now();
     this.storeSample(connectionId, "metrics", result.body, sampledAt);
     this.trafficAnalytics.ingest(connectionId, result.body, sampledAt);
+    this.trafficThresholds.evaluate(connectionId, credentials.connection.name);
     await this.collectRuntimeMetrics(connectionId, credentials, result.body, sampledAt);
   }
 
@@ -621,18 +684,114 @@ export class SchedulerService {
     `, connectionId, JSON.stringify(keys.slice(-EVENT_CURSOR_LIMIT)), new Date().toISOString());
   }
 
+  /**
+   * Notify only on the transition INTO "update-available": the previous status
+   * is persisted in app_meta, so repeats of the same state, unconfigured,
+   * error and unknown results never publish. A later transition (e.g. after
+   * the state moved back to current) may notify again; rule cooldown
+   * throttles any residual repeats.
+   */
+  private async runUpdateCheck(): Promise<void> {
+    if (!this.updateCheck) throw new CoreError("update_check_unavailable", 409, "更新检查服务不可用。");
+    const result = await this.updateCheck.check(this.currentBuildIdentity());
+    const previous = this.database.getMeta(UPDATE_CHECK_STATUS_KEY);
+    this.database.setMeta(UPDATE_CHECK_STATUS_KEY, result.status);
+    if (result.status !== "update-available" || previous === "update-available") return;
+    const version = result.latest?.version ?? result.latest?.commit?.slice(0, 12) ?? "未知版本";
+    this.events.publish({
+      type: "update-available",
+      fingerprint: "update-check:available",
+      title: "发现新版本",
+      body: `更新源出现新版本 ${version}，请检查并安排升级。`,
+      severity: "info",
+    });
+  }
+
+  /**
+   * Core has no injected build identity; package.json version is the same
+   * identity the web build reports. Unknown → compareBuild returns "unknown",
+   * which safely never notifies.
+   */
+  private currentBuildIdentity(): { version: string } {
+    try {
+      const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: unknown };
+      return { version: typeof pkg.version === "string" ? pkg.version : "unknown" };
+    } catch {
+      return { version: "unknown" };
+    }
+  }
+
   private storeSample(connectionId: string, kind: string, body: Buffer, sampledAtMs = Date.now()): void {
     const text = body.toString("utf8");
+    // value_json is consumed as JSON downstream (analytics, node-quality
+    // snapshots). A naive slice of an oversized payload can end mid-token and
+    // parse to nothing, so a truncated payload is stored verbatim only while
+    // the slice still parses; otherwise it degrades to an explicit marker.
+    let value = text;
+    if (value.length > MAX_SAMPLE_CHARS) {
+      value = value.slice(0, MAX_SAMPLE_CHARS);
+      try { JSON.parse(value); } catch { value = '{"truncated":true}'; }
+    }
     this.database.execute(`
       INSERT INTO collector_samples(id, connection_id, kind, value_json, sampled_at) VALUES (?, ?, ?, ?, ?)
-    `, `sample-${randomUUID()}`, connectionId, kind, text.slice(0, 2_000_000), new Date(sampledAtMs).toISOString());
+    `, `sample-${randomUUID()}`, connectionId, kind, value, new Date(sampledAtMs).toISOString());
   }
 
   private runDailyDigest(): void {
-    const since = new Date(Date.now() - 86_400_000).toISOString();
+    const nowMs = Date.now();
+    const since = new Date(nowMs - 86_400_000).toISOString();
     const total = this.database.queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM job_runs WHERE created_at >= ?", since)?.count ?? 0;
     const failed = this.database.queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM job_runs WHERE created_at >= ? AND status = 'error'", since)?.count ?? 0;
-    this.events.publish({ type: "daily-digest", fingerprint: `digest:${new Date().toISOString().slice(0, 10)}`, title: "Surge LAN Console Daily Digest", body: `过去 24 小时执行 ${total} 个后台任务，失败 ${failed} 个。`, severity: failed > 0 ? "warning" : "info" });
+
+    const lines: string[] = [`过去 24 小时执行 ${total} 个后台任务，失败 ${failed} 个。`];
+
+    const trafficParts: string[] = [];
+    for (const connection of this.connections.list()) {
+      const row = this.database.queryOne<{ total: number | null }>(`
+        SELECT COALESCE(SUM(upload_bytes_delta + download_bytes_delta), 0) AS total
+        FROM traffic_rollups
+        WHERE connection_id = ? AND bucket_seconds = 3600 AND bucket_start >= ?
+      `, connection.id, since);
+      const bytes = row?.total ?? 0;
+      if (bytes > 0) trafficParts.push(`${connection.name} ${formatBytes(bytes)}`);
+    }
+    if (trafficParts.length > 0) lines.push(`流量：${trafficParts.join(" · ")}`);
+
+    let unreachable = 0;
+    const unreachableParts: string[] = [];
+    for (const connection of this.connections.list()) {
+      const sample = this.database.queryOne<{ value_json: string }>(`
+        SELECT value_json FROM collector_samples
+        WHERE connection_id = ? AND kind = 'node-quality'
+        ORDER BY sampled_at DESC LIMIT 1
+      `, connection.id);
+      const snapshot = sample ? parseNodeQualitySnapshot(sample.value_json) : null;
+      if (!snapshot) continue;
+      const down = snapshot.nodes.filter((node) => !node.reachable).length;
+      if (down > 0) {
+        unreachable += down;
+        unreachableParts.push(`${connection.name} ${down} 个`);
+      }
+    }
+    if (unreachable > 0) lines.push(`节点：${unreachable} 个不可达（${unreachableParts.join(" · ")}）`);
+
+    const events = this.database.queryAll<{ event_type: string; count: number }>(`
+      SELECT event_type, COUNT(*) AS count
+      FROM notification_history
+      WHERE status = 'sent' AND event_type IN ('event-error', 'event-warning') AND created_at >= ?
+      GROUP BY event_type
+    `, since);
+    const errors = events.find((row) => row.event_type === "event-error")?.count ?? 0;
+    const warnings = events.find((row) => row.event_type === "event-warning")?.count ?? 0;
+    if (errors > 0 || warnings > 0) lines.push(`事件：错误 ${errors} 条 · 警告 ${warnings} 条`);
+
+    this.events.publish({
+      type: "daily-digest",
+      fingerprint: `digest:${new Date(nowMs).toISOString().slice(0, 10)}`,
+      title: "Surge LAN Console Daily Digest",
+      body: lines.join("\n"),
+      severity: failed > 0 ? "warning" : "info",
+    });
   }
 
   private publishJobFailure(job: JobRow, message: string): void {
@@ -646,6 +805,9 @@ export class SchedulerService {
   private ensureDailyDigest(): void { this.ensureJob("daily-digest", null, 86_400, false); }
 
   private ensureDatabaseBackup(): void { this.ensureJob("database-backup", null, 86_400, true); }
+
+  /** Singleton like database-backup: one global check per day, enabled by default. */
+  private ensureUpdateCheck(): void { this.ensureJob("update-check", null, 86_400, true); }
 
   private ensureJob(type: JobType, connectionId: string | null, interval: number, enabled: boolean): void {
     const existing = this.database.queryOne<{ id: string }>(`
@@ -666,6 +828,15 @@ export class SchedulerService {
   }
 
   private publicJob(row: JobRow): ScheduledJob {
-    return { id: row.id, type: row.type, connectionId: row.connection_id, enabled: Boolean(row.enabled), intervalSeconds: row.interval_seconds, nextRunAt: row.next_run_at, lastRunAt: row.last_run_at };
+    return {
+      id: row.id,
+      type: row.type,
+      connectionId: row.connection_id,
+      enabled: Boolean(row.enabled),
+      intervalSeconds: row.interval_seconds,
+      nextRunAt: row.next_run_at,
+      lastRunAt: row.last_run_at,
+      ...(row.type === "dns-health" ? { config: dnsHealthConfigFromJob(row.config_json) } : {}),
+    };
   }
 }

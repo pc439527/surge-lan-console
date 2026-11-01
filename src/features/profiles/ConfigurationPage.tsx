@@ -1,13 +1,15 @@
+import { MacProfiles } from "@/features/mac/MacProfiles";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import CodeMirror from "@uiw/react-codemirror";
 import { StreamLanguage } from "@codemirror/language";
 import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { toast } from "sonner";
-import { GitCompare, History, Loader2, RefreshCw, Save } from "lucide-react";
+import { Eye, GitCompare, History, Loader2, RefreshCw, Save } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/Drawer";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { DataEmpty, ErrorStateView } from "@/components/data-state";
@@ -31,6 +33,8 @@ export function ConfigurationPage() {
   const surgeClient = useSurgeClient();
   const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Per-row snapshot viewer (Drawer): only fetched while open.
+  const [viewerSnapshot, setViewerSnapshot] = useState<ProfileSnapshot | null>(null);
 
   const profileQuery = useQuery<ProfileInfo | string>({
     queryKey: surgeKeys.profile(connectionId),
@@ -46,7 +50,12 @@ export function ConfigurationPage() {
     staleTime: 30_000,
   });
 
-  const resolvedTheme = useResolvedTheme();
+  const viewerQuery = useQuery({
+    queryKey: [...historyKey(connectionId), "snapshot", viewerSnapshot?.id ?? null],
+    queryFn: () => coreApi.getProfileSnapshot(connectionId!, viewerSnapshot!.id),
+    enabled: Boolean(connectionId) && viewerSnapshot !== null,
+    staleTime: 60_000,
+  });
 
   const capture = useMutation({
     mutationFn: () => coreApi.captureProfileSnapshot(connectionId!),
@@ -137,6 +146,8 @@ export function ConfigurationPage() {
         )}
       />
 
+      <MacProfiles />
+
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-4 border-b border-border/55 pb-4">
           <div className="min-w-0">
@@ -164,20 +175,7 @@ export function ConfigurationPage() {
               onRetry={() => profileQuery.refetch()}
             />
           ) : (
-            <CodeMirror
-              value={profileText}
-              extensions={[StreamLanguage.define(properties)]}
-              height="clamp(500px, calc(100vh - 220px), 820px)"
-              readOnly
-              theme={resolvedTheme === "dark" ? surgeDarkTheme : surgeLightTheme}
-              basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
-              style={{
-                fontSize: 12,
-                fontFamily: "SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                color: "var(--text-primary)",
-                backgroundColor: "transparent",
-              }}
-            />
+            <ProfileEditor value={profileText} height="clamp(500px, calc(100vh - 220px), 820px)" />
           )}
         </CardContent>
       </Card>
@@ -208,28 +206,43 @@ export function ConfigurationPage() {
               {(historyQuery.data ?? []).map((snapshot) => {
                 const selected = selectedIds.includes(snapshot.id);
                 return (
-                  <button
+                  <div
                     key={snapshot.id}
-                    type="button"
-                    onClick={() => toggleSnapshot(snapshot.id)}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-[12px] px-2.5 py-3 text-left transition-colors hover:bg-elevated/45",
+                      "flex items-center gap-1.5 rounded-[12px] px-2.5 py-2 transition-colors",
                       selected && "bg-accent/8 ring-1 ring-inset ring-accent/25",
                     )}
                   >
-                    <span className={cn("h-4 w-4 shrink-0 rounded-[5px] border", selected ? "border-accent bg-accent" : "border-border bg-surface")} aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-text-primary">{snapshot.profileName}</span>
-                        <SourceBadge source={snapshot.source} />
+                    <button
+                      type="button"
+                      onClick={() => toggleSnapshot(snapshot.id)}
+                      aria-pressed={selected}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] py-1 text-left transition-colors hover:bg-elevated/45"
+                    >
+                      <span className={cn("h-4 w-4 shrink-0 rounded-[5px] border", selected ? "border-accent bg-accent" : "border-border bg-surface")} aria-hidden />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-medium text-text-primary">{snapshot.profileName}</span>
+                          <SourceBadge source={snapshot.source} />
+                        </span>
+                        <span className="mt-1 block font-mono text-[11px] text-text-tertiary">SHA-256 {snapshot.sha256.slice(0, 16)}…</span>
                       </span>
-                      <span className="mt-1 block font-mono text-[10px] text-text-tertiary">SHA-256 {snapshot.sha256.slice(0, 16)}…</span>
-                    </span>
-                    <span className="shrink-0 text-right">
-                      <span className="block text-xs text-text-secondary">{new Date(snapshot.capturedAt).toLocaleString()}</span>
-                      <span className="mt-1 block text-[10px] text-text-tertiary">{formatBytes(snapshot.sizeBytes)}</span>
-                    </span>
-                  </button>
+                      <span className="shrink-0 text-right">
+                        <span className="block text-xs text-text-secondary">{new Date(snapshot.capturedAt).toLocaleString()}</span>
+                        <span className="mt-1 block text-[11px] text-text-tertiary">{formatBytes(snapshot.sizeBytes)}</span>
+                      </span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0"
+                      aria-label={`查看快照 ${snapshot.profileName}`}
+                      onClick={() => setViewerSnapshot(snapshot)}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      查看
+                    </Button>
+                  </div>
                 );
               })}
             </div>
@@ -268,7 +281,59 @@ export function ConfigurationPage() {
           </CardContent>
         </Card>
       )}
+
+      <Drawer open={viewerSnapshot !== null} onOpenChange={(open) => { if (!open) setViewerSnapshot(null); }}>
+        <DrawerContent>
+          <DrawerHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <DrawerTitle>{viewerSnapshot?.profileName ?? "配置快照"}</DrawerTitle>
+              {viewerSnapshot && <SourceBadge source={viewerSnapshot.source} />}
+              <Badge variant="muted">只读</Badge>
+            </div>
+            <DrawerDescription>
+              {viewerSnapshot
+                ? `${new Date(viewerSnapshot.capturedAt).toLocaleString()} · ${formatBytes(viewerSnapshot.sizeBytes)} · SHA-256 ${viewerSnapshot.sha256.slice(0, 16)}… · 脱敏内容（sensitive=0）`
+                : ""}
+            </DrawerDescription>
+          </DrawerHeader>
+          <DrawerBody>
+            {viewerQuery.isPending ? (
+              <Skeleton className="h-[420px] w-full" />
+            ) : viewerQuery.isError ? (
+              <ErrorStateView
+                error={viewerQuery.error}
+                api="/api/profile-history/:id"
+                compact
+                onRetry={() => viewerQuery.refetch()}
+              />
+            ) : (
+              <ProfileEditor value={viewerQuery.data?.content ?? ""} height="clamp(360px, calc(100vh - 320px), 640px)" />
+            )}
+          </DrawerBody>
+        </DrawerContent>
+      </Drawer>
     </div>
+  );
+}
+
+/** Shared readonly Surge profile viewer (main card + snapshot drawer). */
+function ProfileEditor({ value, height }: { value: string; height: string }) {
+  const resolvedTheme = useResolvedTheme();
+  return (
+    <CodeMirror
+      value={value}
+      extensions={[StreamLanguage.define(properties)]}
+      height={height}
+      readOnly
+      theme={resolvedTheme === "dark" ? surgeDarkTheme : surgeLightTheme}
+      basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
+      style={{
+        fontSize: 12,
+        fontFamily: "SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        color: "var(--text-primary)",
+        backgroundColor: "transparent",
+      }}
+    />
   );
 }
 

@@ -9,6 +9,8 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { DataEmpty, DataLoading, ErrorStateView } from "@/components/data-state";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { useSurgeClientState } from "@/app/surge-client-context";
+import { endpointVersionHint } from "@/api/capability";
+import { ENDPOINTS } from "@/api/endpoints";
 import { healthFromCapability, type HealthStatus } from "@/domain/health";
 import { useCapabilitiesQuery } from "@/features/shared/capability";
 import { coreApi, type HealthAnalyticsRange, type RuntimeCapability, type RuntimeTrendPoint } from "@/lib/core-api";
@@ -93,6 +95,7 @@ export function HealthPage() {
           range={runtimeRange}
           loading={runtime.isLoading}
           error={runtime.isError ? runtime.error : null}
+          versionHint={endpointVersionHint(ENDPOINTS.metrics, capability.data)}
           onRangeChange={setRuntimeRange}
           onRetry={() => void runtime.refetch()}
         />
@@ -199,6 +202,7 @@ function RuntimeCard({
   range,
   loading,
   error,
+  versionHint,
   onRangeChange,
   onRetry,
 }: {
@@ -207,6 +211,8 @@ function RuntimeCard({
   range: HealthAnalyticsRange;
   loading: boolean;
   error: unknown;
+  /** Wave-2 B5: descriptor minimum vs device build, null when unknowable. */
+  versionHint: string | null;
   onRangeChange: (range: HealthAnalyticsRange) => void;
   onRetry: () => void;
 }) {
@@ -216,6 +222,16 @@ function RuntimeCard({
     ? memoryPoints.reduce((sum, point) => sum + (point.memoryBytes ?? 0), 0) / memoryPoints.length
     : null;
   const peakMemory = memoryPoints.length > 0 ? Math.max(...memoryPoints.map((point) => point.memoryBytes ?? 0)) : null;
+  // Runtime metric series (null = sample came from the traffic.startTime fallback).
+  const metricSamples = (pick: (point: RuntimeTrendPoint) => number | null) =>
+    points.flatMap((point) => {
+      const value = pick(point);
+      return value === null ? [] : [{ sampledAt: point.sampledAt, value }];
+    });
+  const activeRequestsSamples = metricSamples((point) => point.activeRequests);
+  const dnsCacheSamples = metricSamples((point) => point.dnsCacheEntries);
+  const activeBansSamples = metricSamples((point) => point.activeBans);
+  const hasRuntimeMetricSeries = activeRequestsSamples.length > 0 || dnsCacheSamples.length > 0 || activeBansSamples.length > 0;
   // Phase 16 P2: /v1/metrics unsupported or unparseable is a platform gap —
   // a capability fact, not “no history yet”. Once known, the UI renders the
   // “不支持 / N/A” state instead of implying the collector never ran.
@@ -258,6 +274,7 @@ function RuntimeCard({
             <p className="mx-auto mt-1 max-w-lg text-xs leading-5 text-text-secondary">
               /v1/metrics 返回 HTTP {capability?.httpStatus ?? "—"} — 这是平台能力差异，不是 Core 或设备故障。Memory、Active Requests 与 Policy Traffic 在当前设备上不可用（N/A）；这不是采集尚未运行。
             </p>
+            {versionHint && <p className="mt-1 text-xs font-medium text-warning">{versionHint}</p>}
             {capabilityProbeLine && <p className="mt-2 text-[11px] text-text-tertiary">{capabilityProbeLine}</p>}
           </div>
         ) : points.length === 0 ? (
@@ -280,7 +297,30 @@ function RuntimeCard({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-text-tertiary">
+            {hasRuntimeMetricSeries && (
+              <div className="grid gap-2 lg:grid-cols-3">
+                <MetricTrend
+                  label="Active Requests"
+                  samples={activeRequestsSamples}
+                  colorClass="stroke-accent"
+                  formatValue={(value) => String(Math.round(value))}
+                />
+                <MetricTrend
+                  label="DNS Cache"
+                  samples={dnsCacheSamples}
+                  colorClass="stroke-success"
+                  formatValue={(value) => String(Math.round(value))}
+                />
+                <MetricTrend
+                  label="Unauthorized Bans"
+                  samples={activeBansSamples}
+                  colorClass="stroke-warning"
+                  formatValue={(value) => String(Math.round(value))}
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-tertiary">
               <span>{points.length} 个样本</span>
               <span>最新：{latest ? new Date(latest.sampledAt).toLocaleString() : "—"}</span>
               <span>数据保留 7 天</span>
@@ -296,9 +336,9 @@ function RuntimeCard({
 function RuntimeMetric({ label, value, detail }: { label: string; value: string; detail: string }) {
   return (
     <div className="rounded-[12px] bg-surface-tertiary/45 px-3 py-2.5">
-      <p className="text-[10px] text-text-tertiary">{label}</p>
+      <p className="text-[11px] text-text-tertiary">{label}</p>
       <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-text-primary">{value}</p>
-      <p className="mt-0.5 truncate text-[10px] text-text-tertiary">{detail}</p>
+      <p className="mt-0.5 truncate text-[11px] text-text-tertiary">{detail}</p>
     </div>
   );
 }
@@ -317,15 +357,70 @@ function MemoryTrend({ points, peakMemory }: { points: RuntimeTrendPoint[]; peak
     <div className="rounded-[14px] border border-border/55 bg-surface-tertiary/20 px-3 pb-3 pt-3">
       <div className="mb-2 flex items-center justify-between gap-3">
         <p className="text-xs font-medium text-text-secondary">Memory Trend</p>
-        <p className="font-mono text-[10px] text-text-tertiary">peak {formatBytes(peakMemory)}</p>
+        <p className="font-mono text-[11px] text-text-tertiary">peak {formatBytes(peakMemory)}</p>
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="h-28 w-full" role="img" aria-label="Surge 内存使用趋势">
         <polyline points={coords} fill="none" className="stroke-accent" strokeWidth="3" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="mt-1 flex items-center justify-between text-[10px] text-text-tertiary">
+      <div className="mt-1 flex items-center justify-between text-[11px] text-text-tertiary">
         <span>{new Date(points[0]?.sampledAt ?? Date.now()).toLocaleString()}</span>
         <span>{new Date(points.at(-1)?.sampledAt ?? Date.now()).toLocaleString()}</span>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Compact runtime metric trend (Active Requests / DNS Cache / Bans), following
+ * the MemoryTrend SVG pattern. Short series (<2 non-null points) degrade to
+ * "current value only" without a chart.
+ */
+function MetricTrend({
+  label,
+  samples,
+  colorClass,
+  formatValue,
+}: {
+  label: string;
+  samples: { sampledAt: string; value: number }[];
+  colorClass: string;
+  formatValue: (value: number) => string;
+}) {
+  const latest = samples.at(-1)?.value ?? null;
+  const width = 1000;
+  const height = 120;
+  const max = Math.max(1, ...samples.map((sample) => sample.value));
+  const coords = samples.map((sample, index) => {
+    const x = samples.length <= 1 ? width / 2 : index / (samples.length - 1) * width;
+    const y = height - (sample.value / max) * (height - 12) - 6;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+
+  return (
+    <div className="rounded-[14px] border border-border/55 bg-surface-tertiary/20 px-3 pb-3 pt-3">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <p className="text-xs font-medium text-text-secondary">{label}</p>
+        <p className="font-mono text-[11px] tabular-nums text-text-tertiary">{latest === null ? "—" : formatValue(latest)}</p>
+      </div>
+      {samples.length < 2 ? (
+        <p className="flex h-28 items-center justify-center text-xs text-text-tertiary">样本不足，暂不绘制趋势</p>
+      ) : (
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          className="h-28 w-full"
+          role="img"
+          aria-label={`${label}趋势，共 ${samples.length} 个样本`}
+        >
+          <polyline points={coords} fill="none" className={colorClass} strokeWidth="3" vectorEffect="non-scaling-stroke" />
+        </svg>
+      )}
+      {samples.length >= 2 && (
+        <div className="mt-1 flex items-center justify-between text-[11px] text-text-tertiary">
+          <span>{new Date(samples[0]!.sampledAt).toLocaleString()}</span>
+          <span>{new Date(samples.at(-1)!.sampledAt).toLocaleString()}</span>
+        </div>
+      )}
     </div>
   );
 }

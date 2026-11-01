@@ -9,8 +9,9 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDuration } from "@/lib/format";
 import type { ConnectorTraffic } from "@/api/types";
+import { aggregateConnectorStats } from "./connector-stats";
 
 /**
  * One table row: a network interface or policy connector entry.
@@ -21,20 +22,28 @@ export type TrafficStatsRow = ConnectorTraffic & { name: string };
 /** Name column keeps extra room for connector names (DIRECT / 香港节点 / ...). */
 const NAME_MIN_WIDTH = { interface: 160, connector: 240 } as const;
 
+/** 0.012 → "1.2%"; undefined (no sent packets) → "—". */
+function formatRetransmit(ratio: number | undefined): string {
+  return ratio === undefined ? "—" : `${(ratio * 100).toFixed(1)}%`;
+}
+
 function SortableHeader({
   label,
   column,
   align = "right",
+  title,
 }: {
   label: string;
   /** Minimal column surface needed for toggleSorting/getIsSorted. */
   column: { toggleSorting: (desc?: boolean) => void; getIsSorted: () => false | "asc" | "desc" };
   align?: "left" | "right";
+  title?: string;
 }) {
   const sorted = column.getIsSorted();
   return (
     <button
       type="button"
+      title={title}
       className={cn(
         "touch-target inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-text-tertiary transition-colors duration-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
         align === "right" ? "ml-auto" : "mr-auto",
@@ -124,8 +133,63 @@ export function TrafficStatsTable({
           <SpeedPair up={row.original.outMaxSpeed ?? 0} down={row.original.inMaxSpeed ?? 0} />
         ),
       },
+      // B1 per-policy connection quality: only connectors carry RTT/retransmit
+      // statistics (per-remote entries, merged by aggregateConnectorStats).
+      // Interfaces never render these columns, so no permanently-empty grid.
+      ...(kind === "connector"
+        ? ([
+            {
+              id: "srtt",
+              accessorFn: (row) => aggregateConnectorStats(row.statistics).srtt ?? -1,
+              header: ({ column }) => (
+                <SortableHeader
+                  label="平均 RTT"
+                  column={column}
+                  title="平滑平均往返时延 srtt（毫秒）；连接器有多个远端统计时取平均值"
+                />
+              ),
+              cell: ({ row }) => (
+                <span className="tabular-nums text-[13px] text-text-primary">
+                  {formatDuration(aggregateConnectorStats(row.original.statistics).srtt)}
+                </span>
+              ),
+            },
+            {
+              id: "rttvar",
+              accessorFn: (row) => aggregateConnectorStats(row.statistics).rttvar ?? -1,
+              header: ({ column }) => (
+                <SortableHeader
+                  label="RTT 抖动"
+                  column={column}
+                  title="往返时延抖动 rttvar（毫秒）；多个远端统计时取平均值"
+                />
+              ),
+              cell: ({ row }) => (
+                <span className="tabular-nums text-[13px] text-text-primary">
+                  {formatDuration(aggregateConnectorStats(row.original.statistics).rttvar)}
+                </span>
+              ),
+            },
+            {
+              id: "retransmit",
+              accessorFn: (row) => aggregateConnectorStats(row.statistics).retransmitRatio ?? -1,
+              header: ({ column }) => (
+                <SortableHeader
+                  label="重传率"
+                  column={column}
+                  title="重传率 = Σ重传包 ÷ Σ发送包；多个远端统计按发送包数加权合并，未发送数据包时显示 —"
+                />
+              ),
+              cell: ({ row }) => (
+                <span className="tabular-nums text-[13px] text-text-primary">
+                  {formatRetransmit(aggregateConnectorStats(row.original.statistics).retransmitRatio)}
+                </span>
+              ),
+            },
+          ] satisfies ColumnDef<TrafficStatsRow>[])
+        : []),
     ],
-    [],
+    [kind],
   );
 
   const table = useReactTable({
@@ -151,12 +215,18 @@ export function TrafficStatsTable({
     <>
       <div className="space-y-2 md:hidden">
         {sortedRows.map((row) => (
-          <TrafficStatsCard key={row.id} row={row.original} />
+          <TrafficStatsCard key={row.id} row={row.original} showQuality={kind === "connector"} />
         ))}
       </div>
 
       <div className="hidden overflow-x-auto rounded-sm border border-border bg-surface md:block">
-        <table className="w-full min-w-[760px] border-collapse text-[13px]">
+        {/* Literal Tailwind widths (JIT scanning): connector carries three extra quality columns. */}
+        <table
+          className={cn(
+            "w-full border-collapse text-[13px]",
+            kind === "connector" ? "min-w-[920px]" : "min-w-[760px]",
+          )}
+        >
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id} className="border-b border-border">
@@ -199,8 +269,10 @@ export function TrafficStatsTable({
   );
 }
 
-function TrafficStatsCard({ row }: { row: TrafficStatsRow }) {
+function TrafficStatsCard({ row, showQuality }: { row: TrafficStatsRow; showQuality: boolean }) {
   const total = (row.out ?? 0) + (row.in ?? 0);
+  // Connectors only: two key quality figures keep the card compact on phones.
+  const quality = showQuality ? aggregateConnectorStats(row.statistics) : undefined;
 
   return (
     <article className="rounded-md border border-border bg-surface p-4">
@@ -229,6 +301,12 @@ function TrafficStatsCard({ row }: { row: TrafficStatsRow }) {
             <SpeedPair up={row.outMaxSpeed ?? 0} down={row.inMaxSpeed ?? 0} />
           </dd>
         </div>
+        {quality && (
+          <>
+            <TrafficStat label="平均 RTT" value={formatDuration(quality.srtt)} />
+            <TrafficStat label="重传率" value={formatRetransmit(quality.retransmitRatio)} />
+          </>
+        )}
       </dl>
     </article>
   );

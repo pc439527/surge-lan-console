@@ -205,6 +205,18 @@ describe("TrafficPage (实时统计)", () => {
     expect(await screen.findByText("当前 Surge 未返回连接器流量统计数据")).toBeInTheDocument();
   });
 
+  it("offers the long history ranges 90 天 / 1 年 next to 24h/7d/30d", async () => {
+    renderPage(fakeClient(trafficPayload()));
+    await screen.findAllByText("pdp_ip0");
+    screen.getByRole("button", { name: "加载历史趋势" }).click();
+    const selector = await screen.findByRole("group", { name: "历史范围" });
+    expect(within(selector).getByRole("button", { name: "24 小时" })).toBeInTheDocument();
+    expect(within(selector).getByRole("button", { name: "7 天" })).toBeInTheDocument();
+    expect(within(selector).getByRole("button", { name: "30 天" })).toBeInTheDocument();
+    expect(within(selector).getByRole("button", { name: "90 天" })).toBeInTheDocument();
+    expect(within(selector).getByRole("button", { name: "1 年" })).toBeInTheDocument();
+  });
+
   it("shows a friendly error state with a working 重新加载 button", async () => {
     const client = failingClient();
     renderPage(client);

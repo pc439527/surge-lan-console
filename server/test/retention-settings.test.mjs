@@ -44,6 +44,10 @@ test("retention settings default, persist, reset, and enforce safe bounds", () =
       () => service.updateSettings({ trafficHourlyDays: 731 }),
       (error) => error?.code === "invalid_retention_setting",
     );
+    assert.throws(
+      () => service.updateSettings({ profileSnapshotsDays: 6 }),
+      (error) => error?.code === "invalid_retention_setting",
+    );
 
     assert.deepEqual(service.resetSettings(), DEFAULT_RETENTION_SETTINGS);
     assert.deepEqual(service.getSettings(), DEFAULT_RETENTION_SETTINGS);

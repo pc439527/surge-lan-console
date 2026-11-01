@@ -112,6 +112,74 @@ export const eventItemSchema = z.object({
 });
 
 /**
+ * GET /v1/outbound -> {"mode": "rule"}. An unknown mode value is build drift —
+ * it must surface as a parse error instead of silently falling back to "rule".
+ */
+export const outboundStateSchema = z.object({
+  mode: z.enum(["direct", "proxy", "rule"]),
+});
+
+/**
+ * GET /v1/outbound/global -> {"policy": "..."} — the fallback policy applied to
+ * connections no rule matched (e.g. "DIRECT" or a group name). Extra fields are
+ * kept via passthrough; a missing/unrecognized `policy` is build drift and must
+ * throw instead of rendering an invented default.
+ */
+export const globalOutboundSchema = z.object({ policy: z.string() }).passthrough();
+
+/**
+ * GET /v1/policy_groups -> { [groupName]: Policy[] }. Entries keep platform
+ * drift via passthrough: only `name` is required, `typeDescription` defaults
+ * to "" on builds that omit it.
+ */
+export const policyGroupEntrySchema = z
+  .object({
+    name: z.string(),
+    typeDescription: z.string().optional().default(""),
+    isGroup: z.boolean().optional(),
+    lineHash: z.string().optional(),
+  })
+  .passthrough();
+
+export const policyGroupsSchema = z.record(z.string(), z.array(policyGroupEntrySchema));
+
+/** GET /v1/modules -> { enabled: [...], available: [...] }; some builds omit `available`. */
+export const modulesSchema = z.object({
+  enabled: z.array(z.string()),
+  available: z.array(z.string()).optional().default([]),
+});
+
+/** GET /v1/scripting -> { scripts: [{ name, type, path, ... }] } */
+export const scriptItemSchema = z
+  .object({
+    name: z.string(),
+    type: z.string().optional().default(""),
+    path: z.string().optional().default(""),
+  })
+  .passthrough();
+
+export const scriptingsSchema = z.object({
+  scripts: z.array(scriptItemSchema),
+});
+
+/**
+ * GET /v1/geoip?ip=… — fields are documented but NOT fixture-verified (Surge
+ * build drift risk), so only the fields the request drawer renders are
+ * modelled (all optional strings) and everything else passes through. A
+ * payload that is not an object at all throws parse-error; an object without
+ * any geo field renders the drawer's "归属地信息不可用" state.
+ */
+export const geoipResponseSchema = z
+  .object({
+    country: z.string().optional(),
+    iso: z.string().optional(),
+    region: z.string().optional(),
+    city: z.string().optional(),
+    isp: z.string().optional(),
+  })
+  .passthrough();
+
+/**
  * Validate unknown API data against a schema; throws a friendly SurgeError on
  * mismatch. The kind is "parse-error" (NOT "unsupported"): the endpoint
  * responded 200, so the platform DID expose it — its structure is just not

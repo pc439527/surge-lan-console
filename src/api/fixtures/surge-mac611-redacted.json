@@ -1,0 +1,73 @@
+{
+  "source": {
+    "platform": "macos",
+    "version": "6.11.0",
+    "build": "12660",
+    "capturedAt": "2026-11-01",
+    "redaction": "All names, addresses, identifiers and counters replaced; booleans and structure retained."
+  },
+  "profiles": {
+    "profiles": [
+      "Test.conf",
+      "Backup.conf"
+    ]
+  },
+  "devices": {
+    "devices": [
+      {
+        "displayIPAddress": "192.0.2.10",
+        "totalBytes": 0,
+        "dhcpGatewayEnabled": false,
+        "identifier": "device-redacted-1",
+        "apControllerCanReconnect": false,
+        "topHostBySingleConnectionTraffic": "example.com",
+        "hasTCPConnection": false,
+        "inBytesStat": {
+          "m15": 0,
+          "h24": 0,
+          "m60": 0,
+          "today": 0,
+          "thisMonth": 0,
+          "m5": 0,
+          "h6": 0,
+          "h12": 0,
+          "lastMonth": 0,
+          "total": 0
+        },
+        "outBytes": 0,
+        "inBytes": 0,
+        "name": "Test Device",
+        "currentInSpeed": 0,
+        "physicalAddress": "02:00:00:00:00:01",
+        "currentOutSpeed": 0,
+        "activeConnections": 0,
+        "vendor": "Test Vendor",
+        "outBytesStat": {
+          "m15": 0,
+          "h24": 0,
+          "m60": 0,
+          "today": 0,
+          "thisMonth": 0,
+          "m5": 0,
+          "h6": 0,
+          "h12": 0,
+          "lastMonth": 0,
+          "total": 0
+        },
+        "dhcpWaitingToReconnect": false,
+        "totalConnections": 0,
+        "currentSpeed": 0,
+        "dhcpDisableUDPFastPath": false,
+        "dhcpLastSeenTimestamp": 0,
+        "hasProxyConnection": false
+      }
+    ],
+    "apControllerAvailable": 0
+  },
+  "systemProxy": {
+    "enabled": true
+  },
+  "enhancedMode": {
+    "enabled": true
+  }
+}

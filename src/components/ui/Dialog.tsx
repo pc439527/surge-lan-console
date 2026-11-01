@@ -39,7 +39,7 @@ export const DialogContent = forwardRef<
       {...props}
     >
       {children}
-      <DialogPrimitive.Close className="absolute right-4 top-4 rounded-xs p-1 text-text-secondary transition-colors duration-hover hover:bg-surface hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+      <DialogPrimitive.Close className="touch-target absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-xs p-1 text-text-secondary transition-colors duration-hover hover:bg-surface hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
         <X className="h-4 w-4" />
         <span className="sr-only">Close</span>
       </DialogPrimitive.Close>

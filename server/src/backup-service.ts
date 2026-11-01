@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, type ReadStream } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "./database.js";
@@ -33,9 +33,22 @@ export interface PreparedRestore {
   cancel: () => void;
 }
 
+export interface BackupSettings {
+  maxBackups: number;
+}
+
+export interface BackupDownload {
+  id: string;
+  stream: ReadStream;
+  sizeBytes: number;
+}
+
 const BACKUP_RE = /^surge-console-\d{8}T\d{6}Z-(scheduled|manual|restore-point)-[a-f0-9]{8}\.db$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const MAX_BACKUPS = 30;
+const SETTINGS_KEY = "backup.settings.v1";
+const DEFAULT_MAX_BACKUPS = 30;
+const MIN_MAX_BACKUPS = 3;
+const MAX_MAX_BACKUPS = 100;
 
 export class BackupService {
   private readonly backupDir: string;
@@ -82,6 +95,43 @@ export class BackupService {
       .filter((name) => BACKUP_RE.test(name))
       .map((id) => this.info(id))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  getBackupSettings(): BackupSettings {
+    const raw = this.database.getMeta(SETTINGS_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        const maxBackups = (parsed as { maxBackups?: unknown } | null)?.maxBackups;
+        if (typeof maxBackups === "number" && Number.isInteger(maxBackups) && maxBackups >= MIN_MAX_BACKUPS && maxBackups <= MAX_MAX_BACKUPS) {
+          return { maxBackups };
+        }
+      } catch {
+        // Corrupt meta falls back to the default below.
+      }
+    }
+    return { maxBackups: DEFAULT_MAX_BACKUPS };
+  }
+
+  updateBackupSettings(maxBackups: unknown): BackupSettings {
+    if (typeof maxBackups !== "number" || !Number.isInteger(maxBackups) || maxBackups < MIN_MAX_BACKUPS || maxBackups > MAX_MAX_BACKUPS) {
+      throw new CoreError("invalid_backup_settings", 400, `备份保留数量必须是 ${MIN_MAX_BACKUPS}–${MAX_MAX_BACKUPS} 之间的整数。`);
+    }
+    const settings: BackupSettings = { maxBackups };
+    this.database.setMeta(SETTINGS_KEY, JSON.stringify(settings));
+    // Make the new limit effective immediately, mirroring retention PATCH semantics.
+    this.prune();
+    return settings;
+  }
+
+  /**
+   * Strictly validated, existence-checked handle for streaming a backup file
+   * to the operator. The id format check doubles as the path-traversal guard.
+   */
+  openDownload(id: string): BackupDownload {
+    const safeId = this.requireBackupId(id);
+    const filePath = path.join(this.backupDir, safeId);
+    return { id: safeId, stream: createReadStream(filePath), sizeBytes: statSync(filePath).size };
   }
 
   async validate(id: string): Promise<BackupValidation> {
@@ -240,7 +290,7 @@ export class BackupService {
 
   private prune(): void {
     const backups = this.list();
-    for (const backup of backups.slice(MAX_BACKUPS)) {
+    for (const backup of backups.slice(this.getBackupSettings().maxBackups)) {
       rmSync(path.join(this.backupDir, backup.id), { force: true });
     }
   }

@@ -16,6 +16,7 @@ describe("surgeKeys multi-instance isolation", () => {
       surgeKeys.activeRequests(id),
       surgeKeys.recentRequests(id),
       surgeKeys.events(id),
+      surgeKeys.eventsHistory(id, "all", ""),
       surgeKeys.outbound(id),
       surgeKeys.policyGroups(id),
       surgeKeys.dns(id),
@@ -30,6 +31,12 @@ describe("surgeKeys multi-instance isolation", () => {
       expect(key[0]).toBe("surge");
       expect(key[1]).toBe(id);
     }
+  });
+
+  it("keys events-history by connection + filters so cache entries never bleed", () => {
+    expect(surgeKeys.eventsHistory("conn-1", "error", "dns")).toEqual(["surge", "conn-1", "events-history", "error", "dns"]);
+    expect(surgeKeys.eventsHistory("conn-1", "all", "")).not.toEqual(surgeKeys.eventsHistory("conn-1", "warning", ""));
+    expect(surgeKeys.eventsHistory("conn-1", "all", "")).not.toEqual(surgeKeys.eventsHistory("conn-2", "all", ""));
   });
 
   it("reserves __demo__ as the demo-mode namespace (null maps to it)", () => {

@@ -227,8 +227,16 @@ async function fetchJson(url: string, headers: Record<string, string>): Promise<
     }
     throw new Error(`更新源返回 HTTP ${response.status}。`);
   }
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) throw new Error("更新源响应超过 128 KB 限制。");
+  // Read incrementally and stop as soon as the limit is exceeded; the aborted
+  // iteration cancels the stream instead of buffering an unbounded body first.
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of response.body ?? []) {
+    total += chunk.byteLength;
+    if (total > MAX_RESPONSE_BYTES) throw new Error("更新源响应超过 128 KB 限制。");
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
   try { return JSON.parse(text) as unknown; }
   catch { throw new Error("更新源返回的 JSON 无法解析。"); }
 }
