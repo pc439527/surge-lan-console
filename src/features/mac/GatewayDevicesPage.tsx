@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { MonitorSmartphone } from "lucide-react";
 import { z } from "zod";
 import { type GatewayDevice, type GatewayDevicePatch } from "@/api/mac";
 import { Button } from "@/components/ui/Button";
@@ -35,12 +36,12 @@ function GatewayDevices() {
         <Input aria-label="搜索网关设备" placeholder="搜索名称、IP、MAC 或厂商" value={search} onChange={(event) => setSearch(event.target.value)} className="touch-target" />
         {query.isPending ? <DataLoading /> : query.isError ? <ErrorStateView error={query.error} /> : devices.length === 0 ? <DataEmpty title={search ? "没有匹配设备" : "尚无网关设备"} description="请在 Surge Mac 中启用网关模式并检查设备连接。" /> : <>
           <div className="space-y-3 md:hidden">{devices.map((device) => <article key={device.identifier} className="space-y-3 rounded-md border border-border p-4">
-            <div className="flex items-center justify-between gap-3"><h2 className="min-w-0 break-all text-sm font-semibold">{device.name || "未命名设备"}</h2><div className="flex shrink-0 gap-2">{detailButton(device)}{edit(device)}</div></div>
+            <div className="flex items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-2.5"><DeviceIcon iconId={device.dhcpDevice?.icon} /><h2 className="min-w-0 break-all text-sm font-semibold">{device.name || "未命名设备"}</h2></div><div className="flex shrink-0 gap-2">{detailButton(device)}{edit(device)}</div></div>
             <div className="space-y-1 break-all text-xs text-text-secondary"><p>{device.displayIPAddress || "地址未知"}</p><p className="font-mono">{device.physicalAddress || "MAC 未知"}</p><p>{device.vendor}</p></div>
             <div className="flex flex-wrap gap-2"><Badge variant={device.dhcpGatewayEnabled ? "success" : "muted"}>{device.dhcpGatewayEnabled ? "Surge 接管" : "未接管"}</Badge><span className="text-xs text-text-secondary">累计 {device.totalBytes === undefined ? "N/A" : formatBytes(device.totalBytes)}</span></div>
           </article>)}</div>
           <div className="hidden md:block"><table className="w-full table-fixed text-left text-[13px]"><thead className="text-xs text-text-secondary"><tr><th className="w-[22%] p-2">设备</th><th className="w-[26%] p-2">地址</th><th className="w-[15%] p-2">接管</th><th className="w-[17%] p-2">累计流量</th><th className="w-[20%] p-2"><span className="sr-only">操作</span></th></tr></thead>
-            <tbody className="divide-y divide-border">{devices.map((device) => <tr key={device.identifier}><td className="break-all p-2"><span className="font-medium">{device.name || "未命名设备"}</span><span className="mt-1 block text-xs text-text-secondary">{device.vendor}</span></td><td className="break-all p-2 font-mono text-xs">{device.displayIPAddress || "N/A"}<span className="mt-1 block text-text-secondary">{device.physicalAddress || "MAC 未知"}</span></td><td className="p-2">{device.dhcpGatewayEnabled ? "Surge 接管" : "未接管"}</td><td className="p-2 tabular-nums">{device.totalBytes === undefined ? "N/A" : formatBytes(device.totalBytes)}</td><td className="p-2"><div className="flex gap-2">{detailButton(device)}{edit(device)}</div></td></tr>)}</tbody></table></div>
+            <tbody className="divide-y divide-border">{devices.map((device) => <tr key={device.identifier}><td className="break-all p-2"><div className="flex items-center gap-2.5"><DeviceIcon iconId={device.dhcpDevice?.icon} /><div className="min-w-0"><span className="font-medium">{device.name || "未命名设备"}</span><span className="mt-1 block text-xs text-text-secondary">{device.vendor}</span></div></div></td><td className="break-all p-2 font-mono text-xs">{device.displayIPAddress || "N/A"}<span className="mt-1 block text-text-secondary">{device.physicalAddress || "MAC 未知"}</span></td><td className="p-2">{device.dhcpGatewayEnabled ? "Surge 接管" : "未接管"}</td><td className="p-2 tabular-nums">{device.totalBytes === undefined ? "N/A" : formatBytes(device.totalBytes)}</td><td className="p-2"><div className="flex gap-2">{detailButton(device)}{edit(device)}</div></td></tr>)}</tbody></table></div>
         </>}
       </>}
     </CardContent></Card>
@@ -49,6 +50,54 @@ function GatewayDevices() {
     {editing && <DeviceEditor key={editing.identifier} device={editing} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await query.invalidate(); }} />}
   </div>;
 }
+function DeviceIcon({ iconId }: { iconId?: string }) {
+  const { client } = useMacScope();
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!iconId || !client || typeof client.getDeviceIconBlob !== "function") {
+      setSrc(null);
+      return;
+    }
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    client
+      .getDeviceIconBlob(iconId, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted || !blob || blob.size === 0) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSrc(null);
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [client, iconId]);
+
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        aria-hidden="true"
+        className="h-7 w-7 shrink-0 rounded-[8px] border border-border/60 bg-surface-tertiary object-contain p-0.5"
+        onError={() => setSrc(null)}
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-surface-tertiary text-text-tertiary"
+    >
+      <MonitorSmartphone className="h-4 w-4" />
+    </span>
+  );
+}
+
 function DeviceEditor({ device, onClose, onSaved }: { device: GatewayDevice; onClose: () => void; onSaved: () => Promise<void> }) {
   const { client } = useMacScope();
   const [draft, setDraft] = useState<DeviceDraft>({ name: device.name, address: device.displayIPAddress, handled: undefined });

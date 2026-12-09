@@ -111,11 +111,25 @@ export function TrafficStatsTable({
         id: "total",
         accessorFn: (row) => (row.in ?? 0) + (row.out ?? 0),
         header: ({ column }) => <SortableHeader label="总计" column={column} />,
-        cell: ({ row }) => (
-          <span className="tabular-nums text-[13px] font-medium text-text-primary">
-            {formatBytes((row.original.out ?? 0) + (row.original.in ?? 0))}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const total = (row.original.out ?? 0) + (row.original.in ?? 0);
+          const testBytes = kind === "connector" ? (row.original.testBytes ?? 0) : 0;
+          return (
+            <div className="space-y-0.5">
+              <span className="block tabular-nums text-[13px] font-medium text-text-primary">
+                {formatBytes(total)}
+              </span>
+              {testBytes > 0 && (
+                <span
+                  className="block tabular-nums text-[11px] text-text-tertiary"
+                  title="代理测速产生的流量（testBytes）"
+                >
+                  含测速 {formatBytes(testBytes)}
+                </span>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "currentSpeed",
@@ -283,7 +297,14 @@ function TrafficStatsCard({ row, showQuality }: { row: TrafficStatsRow; showQual
           </p>
           <p className="mt-0.5 text-xs text-text-tertiary">累计流量</p>
         </div>
-        <p className="shrink-0 tabular-nums text-sm font-semibold text-text-primary">{formatBytes(total)}</p>
+        <div className="shrink-0 text-right">
+          <p className="tabular-nums text-sm font-semibold text-text-primary">{formatBytes(total)}</p>
+          {showQuality && (row.testBytes ?? 0) > 0 && (
+            <p className="mt-0.5 tabular-nums text-[11px] text-text-tertiary">
+              含测速 {formatBytes(row.testBytes ?? 0)}
+            </p>
+          )}
+        </div>
       </div>
 
       <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">

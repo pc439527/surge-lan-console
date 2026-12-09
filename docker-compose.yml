@@ -12,7 +12,7 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
-    image: surge-lan-console-core:${APP_VERSION:-0.5.0}
+    image: surge-lan-console-core:${APP_VERSION:-0.6.0}
     container_name: surge-core
     environment:
       SLC_HOST: 0.0.0.0
@@ -36,10 +36,10 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_VERSION: ${APP_VERSION:-0.5.0}
+        APP_VERSION: ${APP_VERSION:-0.6.0}
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
         GIT_BRANCH: ${GIT_BRANCH:-unknown}
-    image: surge-lan-console:${APP_VERSION:-0.5.0}
+    image: surge-lan-console:${APP_VERSION:-0.6.0}
     container_name: surge-console
     depends_on:
       surge-core:

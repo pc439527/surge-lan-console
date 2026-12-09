@@ -571,9 +571,31 @@ export function createCoreApp(options: CoreAppOptions) {
 
       const proxyMatch = pathname.match(/^\/api\/surge\/([^/]+)(\/v1(?:\/.*)?)$/);
       // /v1/* bodies are consumed as JSON by the web client, so the upstream
-      // Content-Type is never forwarded: a hijacked device must not be able to
-      // serve text/html (or any other active content) on the console origin.
-      if (proxyMatch) { const session = requireSession(sessions, sessionToken); const id = decodedPathSegment(proxyMatch[1] ?? ""); const apiPath = `${proxyMatch[2] ?? "/v1"}${url.search}`; const body = method === "GET" || method === "HEAD" ? null : await readBuffer(request, MAX_PROXY_BODY_BYTES); const result = await surge.request(connections.getCredentials(id, session.vaultKey), method, apiPath, body && body.length > 0 ? body : null, { accept: typeof request.headers.accept === "string" ? request.headers.accept : undefined, contentType: typeof request.headers["content-type"] === "string" ? request.headers["content-type"] : undefined }); response.statusCode = result.statusCode; response.setHeader("Content-Type", "application/json; charset=utf-8"); response.setHeader("Cache-Control", "no-store"); response.setHeader("X-Content-Type-Options", "nosniff"); response.end(result.body); return; }
+      // Content-Type is never forwarded blindly: a hijacked device must not be
+      // able to serve text/html or SVG (active content) on the console origin.
+      // Only two explicit binary endpoints receive fixed safe types (magic-byte
+      // verified for raster icons; DER attachment for MITM CA).
+      if (proxyMatch) {
+        const session = requireSession(sessions, sessionToken);
+        const id = decodedPathSegment(proxyMatch[1] ?? "");
+        const surgeRoutePath = proxyMatch[2] ?? "/v1";
+        const apiPath = `${surgeRoutePath}${url.search}`;
+        const body = method === "GET" || method === "HEAD" ? null : await readBuffer(request, MAX_PROXY_BODY_BYTES);
+        const result = await surge.request(connections.getCredentials(id, session.vaultKey), method, apiPath, body && body.length > 0 ? body : null, { accept: typeof request.headers.accept === "string" ? request.headers.accept : undefined, contentType: typeof request.headers["content-type"] === "string" ? request.headers["content-type"] : undefined });
+        response.statusCode = result.statusCode;
+        if (result.statusCode >= 200 && result.statusCode < 300 && surgeRoutePath === "/v1/mitm/ca") {
+          response.setHeader("Content-Type", "application/x-x509-ca-cert");
+          response.setHeader("Content-Disposition", 'attachment; filename="surge-mitm-ca.cer"');
+        } else if (result.statusCode >= 200 && result.statusCode < 300 && surgeRoutePath === "/v1/resources/devices-icon") {
+          response.setHeader("Content-Type", detectSafeRasterMime(result.body));
+        } else {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+        }
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.end(result.body);
+        return;
+      }
 
       sendJson(response, 404, { error: { code: "not_found", message: "API endpoint not found." } });
     } catch (error) {
@@ -601,4 +623,18 @@ export function createCoreApp(options: CoreAppOptions) {
 
   server.on("close", closeRuntime);
   return { server, address(): AddressInfo | null { const address = server.address(); return address && typeof address !== "string" ? address : null; } };
+}
+
+/** Only allow safe raster image MIME types verified by magic bytes; never forward HTML or SVG. */
+function detectSafeRasterMime(body: Buffer): string {
+  if (body.length >= 8 && body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47 && body[4] === 0x0d && body[5] === 0x0a && body[6] === 0x1a && body[7] === 0x0a) {
+    return "image/png";
+  }
+  if (body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (body.length >= 12 && body.subarray(0, 4).toString("ascii") === "RIFF" && body.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  return "application/octet-stream";
 }

@@ -31,6 +31,7 @@ export const connectorTrafficSchema = z.object({
   outMaxSpeed: z.number().optional().default(0),
   out: z.number().optional().default(0),
   inMaxSpeed: z.number().optional().default(0),
+  testBytes: z.number().optional().default(0),
   statistics: z
     .array(
       z.object({
@@ -43,6 +44,16 @@ export const connectorTrafficSchema = z.object({
     )
     .optional(),
 });
+
+/** GET /v1/traffic/speed (Mac 6.13.0+ / iOS 6.1.0+) */
+export const trafficSpeedSchema = z
+  .object({
+    in: z.number().nonnegative().default(0),
+    out: z.number().nonnegative().default(0),
+    downloadSpeedHistory: z.array(z.number().nonnegative()).optional().default([]),
+    uploadSpeedHistory: z.array(z.number().nonnegative()).optional().default([]),
+  })
+  .passthrough();
 
 /**
  * Raw GET /v1/traffic payload - the single cache source for every traffic
@@ -143,11 +154,35 @@ export const policyGroupEntrySchema = z
 
 export const policyGroupsSchema = z.record(z.string(), z.array(policyGroupEntrySchema));
 
-/** GET /v1/modules -> { enabled: [...], available: [...] }; some builds omit `available`. */
-export const modulesSchema = z.object({
-  enabled: z.array(z.string()),
-  available: z.array(z.string()).optional().default([]),
+/** Rich module metadata (Mac 6.11.0+ / iOS 6.0.0+). */
+export const moduleMetadataSchema = z
+  .object({
+    name: z.string(),
+    enabled: z.boolean().optional().default(false),
+    type: z.string().optional(),
+    path: z.string().nullable().optional(),
+    description: z.string().nullable().optional(),
+    category: z.string().nullable().optional(),
+    header: z.record(z.string(), z.string()).optional(),
+    arguments: z.array(z.string()).optional(),
+    "updated-at": z.number().nullable().optional(),
+    sections: z.record(z.string(), z.number()).optional(),
+    "load-error": z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const moduleDetailSchema = moduleMetadataSchema.extend({
+  text: z.string().optional().default(""),
 });
+
+/** GET /v1/modules -> { enabled: [...], available: [...], modules?: [...] } */
+export const modulesSchema = z
+  .object({
+    enabled: z.array(z.string()),
+    available: z.array(z.string()).optional().default([]),
+    modules: z.array(moduleMetadataSchema).optional(),
+  })
+  .passthrough();
 
 /** GET /v1/scripting -> { scripts: [{ name, type, path, ... }] } */
 export const scriptItemSchema = z
@@ -163,19 +198,178 @@ export const scriptingsSchema = z.object({
 });
 
 /**
- * GET /v1/geoip?ip=… — fields are documented but NOT fixture-verified (Surge
- * build drift risk), so only the fields the request drawer renders are
- * modelled (all optional strings) and everything else passes through. A
- * payload that is not an object at all throws parse-error; an object without
- * any geo field renders the drawer's "归属地信息不可用" state.
+ * GET /v1/geoip?ip=… (Mac 6.10.0+ / iOS 5.23.0+).
+ * Official response: { address, country, asn, organization, "geoip-db-date", "asn-db-date" }.
+ * Fields without a result are explicitly `null` — every field must accept null.
  */
 export const geoipResponseSchema = z
   .object({
-    country: z.string().optional(),
-    iso: z.string().optional(),
-    region: z.string().optional(),
-    city: z.string().optional(),
-    isp: z.string().optional(),
+    address: z.string().nullable().optional(),
+    country: z.string().nullable().optional(),
+    asn: z.number().nullable().optional(),
+    organization: z.string().nullable().optional(),
+    "geoip-db-date": z.number().nullable().optional(),
+    "asn-db-date": z.number().nullable().optional(),
+    iso: z.string().nullable().optional(),
+    region: z.string().nullable().optional(),
+    city: z.string().nullable().optional(),
+    isp: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+/** GET / POST /v1/policies/avoided (Mac 6.11.0+ / iOS 6.0.0+) */
+export const avoidedPoliciesSchema = z
+  .object({
+    policies: z.array(z.string()).optional().default([]),
+  })
+  .passthrough();
+
+/** GET /v1/policies/detail?policy_name=... */
+export const policyDetailSchema = z.record(z.string(), z.unknown());
+
+/** GET /v1/external_resources (Mac 6.10.0+ / iOS 5.23.0+) */
+export const externalResourceSchema = z
+  .object({
+    path: z.string(),
+    type: z.string().optional().default("unknown"),
+    key: z.string(),
+    local: z.boolean().optional().default(false),
+    ready: z.boolean().optional().default(false),
+    updatedAt: z.number().optional(),
+    updating: z.boolean().optional().default(false),
+    fromModule: z.string().nullable().optional(),
+    error: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const externalResourcesSchema = z
+  .object({
+    defines: z.array(externalResourceSchema).optional().default([]),
+  })
+  .passthrough();
+
+export const externalResourcesUpdateResponseSchema = z.record(z.string(), z.string());
+
+/** Profile sections (Mac 6.11.0+ / iOS & tvOS 6.1.0+) */
+export const profileSectionSummarySchema = z
+  .object({
+    name: z.string(),
+    file: z.string().optional(),
+    editable: z.boolean().optional(),
+    readonlyReason: z.string().nullable().optional(),
+    "readonly-reason": z.string().nullable().optional(),
+    reason: z.string().nullable().optional(),
+    revision: z.string().optional(),
+  })
+  .passthrough();
+
+export const profileSectionsResponseSchema = z.union([
+  z.object({ sections: z.array(profileSectionSummarySchema) }).passthrough(),
+  z.array(profileSectionSummarySchema),
+]);
+
+export const profileSectionContentSchema = z
+  .object({
+    name: z.string().optional(),
+    content: z.string(),
+    revision: z.string().optional(),
+    file: z.string().optional(),
+    editable: z.boolean().optional(),
+  })
+  .passthrough();
+
+export const profileSectionSaveResultSchema = z
+  .object({
+    file: z.string().optional(),
+    changed: z.boolean().optional(),
+    revision: z.string().optional(),
+  })
+  .passthrough();
+
+/** Capture filters & saved sessions (Mac 6.11.0+ / iOS 6.0.0+) */
+export const captureFilterConfigSchema = z
+  .object({
+    httpOnly: z.boolean().optional().default(false),
+    hideCrashReporterRequests: z.boolean().optional().default(false),
+    hideAppleRequests: z.boolean().optional().default(false),
+    hideUDP: z.boolean().optional().default(false),
+    type: z.string().optional().default("off"),
+    keywords: z.array(z.string()).optional().default([]),
+    disabledKeywords: z.array(z.string()).optional().default([]),
+  })
+  .passthrough();
+
+export const captureFiltersSchema = z
+  .object({
+    active: z.string().optional().default("in-memory"),
+    filters: z.record(z.string(), captureFilterConfigSchema).optional().default({}),
+  })
+  .passthrough();
+
+export const captureSessionSummarySchema = z
+  .object({
+    name: z.string(),
+    active: z.boolean().optional().default(false),
+    createdDate: z.number().optional(),
+    requestCount: z.number().optional(),
+    size: z.number().optional(),
+    source: z.string().optional(),
+    startDate: z.number().optional(),
+    endDate: z.number().optional(),
+    endReason: z.string().optional(),
+    limits: z
+      .object({
+        time: z.number().optional(),
+        size: z.number().optional(),
+        requestCount: z.number().optional(),
+      })
+      .passthrough()
+      .optional(),
+    filter: captureFilterConfigSchema.partial().optional(),
+  })
+  .passthrough();
+
+export const captureSessionsSchema = z
+  .object({
+    sessions: z.array(captureSessionSummarySchema).optional().default([]),
+  })
+  .passthrough();
+
+export const captureSessionRequestSchema = requestItemSchema.extend({
+  key: z.string(),
+});
+
+export const captureSessionRequestsSchema = z
+  .object({
+    session: z.string(),
+    active: z.boolean().optional().default(false),
+    total: z.number().optional().default(0),
+    matched: z.number().optional(),
+    offset: z.number().optional().default(0),
+    returned: z.number().optional().default(0),
+    requests: z.array(captureSessionRequestSchema).optional().default([]),
+  })
+  .passthrough();
+
+export const captureSessionDataSchema = z
+  .object({
+    session: z.string(),
+    key: z.string(),
+    type: z.enum(["request", "response"]),
+    length: z.number().nonnegative(),
+    offset: z.number().nonnegative(),
+    truncated: z.boolean(),
+    data: z.string(),
+  })
+  .passthrough();
+
+/** GET / POST /v1/diagnostic-settings (Mac 6.13.0+ / iOS 6.1.0+) */
+export const diagnosticSettingsSchema = z
+  .object({
+    "log-level": z.string().optional(),
+    "log-file-size-limit": z.number().optional(),
+    "debug-cpu-usage": z.boolean().optional(),
+    "ponte-debug-notification": z.boolean().optional(),
   })
   .passthrough();
 

@@ -21,8 +21,16 @@ export const surgeKeys = {
     [...surgeKeys.root(connectionId), "events-history", level, q] as const,
   outbound: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "outbound"] as const,
+  outboundGlobal: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "outbound-global"] as const,
+  trafficSpeed: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "traffic-speed"] as const,
   policyGroups: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "policy-groups"] as const,
+  policyAvoided: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "policy-avoided"] as const,
+  policyDetail: (connectionId: string | null, policyName: string) =>
+    [...surgeKeys.root(connectionId), "policy-detail", policyName] as const,
   policyTestResults: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "policy-test-results"] as const,
   policySelections: (connectionId: string | null, groupNames: string[]) =>
@@ -33,10 +41,26 @@ export const surgeKeys = {
     [...surgeKeys.root(connectionId), "dns"] as const,
   modules: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "modules"] as const,
+  moduleDetail: (connectionId: string | null, name: string) =>
+    [...surgeKeys.root(connectionId), "module-detail", name] as const,
   scripts: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "scripts"] as const,
   profile: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "profile"] as const,
+  profileSections: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "profile-sections"] as const,
+  profileSection: (connectionId: string | null, name: string) =>
+    [...surgeKeys.root(connectionId), "profile-section", name] as const,
+  externalResources: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "external-resources"] as const,
+  captureFilters: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "capture-filters"] as const,
+  captureSessions: (connectionId: string | null, includeSize: boolean) =>
+    [...surgeKeys.root(connectionId), "capture-sessions", includeSize] as const,
+  captureSessionRequests: (connectionId: string | null, session: string, filter: string, offset: number) =>
+    [...surgeKeys.root(connectionId), "capture-session-requests", session, filter, offset] as const,
+  diagnosticSettings: (connectionId: string | null) =>
+    [...surgeKeys.root(connectionId), "diagnostic-settings"] as const,
   rules: (connectionId: string | null) =>
     [...surgeKeys.root(connectionId), "rules"] as const,
   capability: (connectionId: string | null, platformOverride?: string, connectionFingerprint?: string) =>

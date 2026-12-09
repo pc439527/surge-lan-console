@@ -10,9 +10,11 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  Archive,
   Check,
   Clipboard,
   FileText,
+  Filter,
   Globe,
   Layers,
   Loader2,
@@ -67,6 +69,7 @@ import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { useRecentRequestsQuery } from "@/features/shared/queries";
 import { buildRequestTimingWaterfall } from "./request-timing";
+import { CaptureFiltersDrawer, CaptureSessionsDrawer } from "./CaptureToolsPanel";
 
 type StatusTone = "success" | "warning" | "danger" | "muted" | "info" | "purple";
 
@@ -152,6 +155,8 @@ export function RequestsPage() {
   const searchRef = useRef<HTMLInputElement>(null);
   const [pausedSnapshot, setPausedSnapshot] = useState<RequestItem[] | null>(null);
   const [killedIds, setKilledIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
+  const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
 
   const data = useMemo<RequestItem[]>(() => {
     const base = pausedSnapshot ?? (requestsQuery.data ?? []);
@@ -295,6 +300,18 @@ export function RequestsPage() {
               {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
               {paused ? "继续" : "暂停"}
             </Button>
+            {typeof client.getCaptureFilters === "function" && (
+              <Button size="sm" variant="secondary" onClick={() => setFiltersDrawerOpen(true)}>
+                <Filter className="h-3.5 w-3.5" />
+                抓包过滤
+              </Button>
+            )}
+            {typeof client.getCaptureSessions === "function" && (
+              <Button size="sm" variant="secondary" onClick={() => setSessionsDrawerOpen(true)}>
+                <Archive className="h-3.5 w-3.5" />
+                抓包会话
+              </Button>
+            )}
           </div>
         )}
       />
@@ -453,6 +470,9 @@ export function RequestsPage() {
           </DrawerBody>
         </DrawerContent>
       </Drawer>
+
+      <CaptureFiltersDrawer open={filtersDrawerOpen} onOpenChange={setFiltersDrawerOpen} />
+      <CaptureSessionsDrawer open={sessionsDrawerOpen} onOpenChange={setSessionsDrawerOpen} />
     </div>
   );
 }
@@ -675,7 +695,12 @@ function GeoIpInline({ ip, client }: { ip: string; client: SurgeClient }) {
     );
   }
   if (result) {
-    const parts = [result.country, result.city, result.isp].filter((value): value is string => Boolean(value?.trim()));
+    const parts = [
+      result.country ?? result.iso,
+      typeof result.asn === "number" ? `AS${result.asn}` : null,
+      result.organization ?? result.isp,
+      result.city,
+    ].filter((value): value is string => Boolean(value && value.trim()));
     if (parts.length === 0) {
       return <p className="mt-1 text-[11px] text-text-tertiary">归属地信息不可用</p>;
     }

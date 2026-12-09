@@ -2,9 +2,23 @@
 
 > 面向局域网的 Surge Web 管理控制台。React Web UI 通过本地 **Surge Console Core**（Node.js 22）提供数据保护、SQLite 持久化、通知推送、后台调度与历史分析；所有真实 Surge 请求统一经 Core 代理并注入解密后的 API Key，支持 iOS、tvOS 与 macOS 上的 Surge 实例。
 
-![License](https://img.shields.io/badge/license-MIT-blue) ![Node](https://img.shields.io/badge/node-%3E%3D22.16-339933)
+![License](https://img.shields.io/badge/license-MIT-blue) ![Version](https://img.shields.io/badge/version-v0.6.0-0A84FF) ![Node](https://img.shields.io/badge/node-%3E%3D22.16-339933)
 
-Surge LAN Console 提供仪表盘、设备总览（Fleet）、健康中心、策略与节点质量、请求与流量、DNS 观察、规则/模块/脚本、配置历史、事件日志、通知中心与自动化任务。界面遵循 Apple Liquid Glass 设计语言，支持浅色、深色与跟随系统外观，并按桌面 / 平板 / 手机自适应布局。
+Surge LAN Console 提供仪表盘、设备总览（Fleet）、健康中心、策略与临时避让、节点质量、请求与抓包会话、流量与测速归因、DNS 观察、规则与分节编辑、模块详情、脚本、外部资源管理、配置历史、事件日志、设备级诊断与远程运维、通知中心与自动化任务。界面遵循 Apple Liquid Glass 设计语言，支持浅色、深色与跟随系统外观，并按桌面 / 平板 / 手机自适应布局。
+
+## 界面预览（v0.6.0 · 脱敏演示数据）
+
+| 概览与全局出站控制 | 策略临时避让与外部节点标识 |
+| :---: | :---: |
+| ![概览与全局出站控制](docs/screenshots/v0.6.0/01-dashboard-dark.png) | ![策略临时避让与外部节点标识](docs/screenshots/v0.6.0/02-policies-avoided.png) |
+
+| 配置分节安全编辑与外部资源 | 模块富元数据与定义详情 |
+| :---: | :---: |
+| ![配置分节安全编辑与外部资源](docs/screenshots/v0.6.0/03-configuration-sections.png) | ![模块富元数据与定义详情](docs/screenshots/v0.6.0/04-modules-detail.png) |
+
+| 持久化抓包会话浏览器 | Surge 6.13+ 设备级诊断与远程运维 |
+| :---: | :---: |
+| ![持久化抓包会话浏览器](docs/screenshots/v0.6.0/05-requests-capture.png) | ![Surge 6.13+ 设备级诊断与远程运维](docs/screenshots/v0.6.0/06-settings-diagnostics.png) |
 
 ## 核心特性
 
@@ -26,18 +40,19 @@ Surge LAN Console 提供仪表盘、设备总览（Fleet）、健康中心、策
 
 | 模块 | 说明 |
 | --- | --- |
-| Dashboard | 实时速率、活动连接、API 延迟、策略组、近期请求与事件；Capability Probe 表现真实端点健康 |
+| Dashboard | 实时速率、活动连接、API 延迟、全局出站默认策略切换（`/v1/outbound/global`）、策略组、近期请求与事件 |
 | Fleet Console | 汇总全部已保存设备的在线状态、流量、API 延迟（RTT）与 Key 状态，可切换活动设备 |
 | Health Center | Availability / Performance 分开表达：端点健康、性能警告、历史趋势（Memory / Uptime / DNS / Policy / Errors） |
 | Node Quality | 节点测速结果筛选、搜索、排序与可达率统计；移动端 Card/List 化 |
-| Policies | 策略组浏览、切换、测速与结果展示 |
-| Requests | 请求流搜索、筛选、暂停；手机端卡片列表、桌面表格 |
-| Traffic / DNS | 实时流量与 24h/7d/30d 趋势、策略流量排名；DNS 缓存观察、延迟测试、刷新 |
-| Rules / Modules / Scripts | 按 API 能力展示；平台不支持时标记 N/A 而非反复 404 |
-| Configuration | 只读查看配置；Profile Snapshot 历史与 Diff（sensitive=0） |
-| Events | 按级别筛选、搜索系统信息、警告与错误 |
+| Policies | 策略组切换与测速、临时策略避让（`/v1/policies/avoided`）、单策略详情（`/v1/policies/detail`）与外部节点 `identifier` 复制 |
+| Requests | 实时请求流、GeoIP（国家 / ASN / 组织）、抓包过滤器（`/v1/capture/filters`）与持久化抓包会话浏览器（`/v1/capture/sessions*`） |
+| Traffic / DNS | 接入 `/v1/traffic/speed` 60 秒预热曲线、区分测速流量 `testBytes`、24h–365d 历史趋势；DNS 缓存、延迟测试与刷新 |
+| Rules / Modules / Scripts | 规则列表与 `[Rule]` 分节快捷编辑；模块富元数据、`load-error` 告警与源码详情（`/v1/modules/detail`）；脚本调试与 Cron 执行 |
+| Configuration | Profile 分节安全编辑（`/v1/profiles/sections*` + revision 乐观锁）、外部资源状态与一键更新（`/v1/external_resources*`）、配置历史与 Diff |
+| Gateway Devices | Surge Mac 网关设备管理、官方设备图标（`/v1/resources/devices-icon`）、离线设备可空字段兼容与流量统计 |
+| Events | 按级别筛选、搜索系统信息、警告与错误及持久化事件历史 |
 | Connections | Connection CRUD + 连接测试；平台覆盖判定（iOS / tvOS / macOS） |
-| Settings | 外观、立即锁定、Retention、Backup / Restore、Update Check、API Diagnostics、Notifications、Automation |
+| Settings | 外观、安全锁定、设备级诊断设置（`/v1/diagnostic-settings`）、MitM CA 下载、Ponte 重启、停止引擎、MCP 诊断、通知与自动化 |
 | Design System | 内置设计令牌与组件预览页 |
 
 ## 当前架构

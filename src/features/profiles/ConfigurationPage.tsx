@@ -1,4 +1,6 @@
 import { MacProfiles } from "@/features/mac/MacProfiles";
+import { ExternalResourcesCard } from "./ExternalResourcesCard";
+import { ProfileSectionsCard } from "./ProfileSectionsCard";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import CodeMirror from "@uiw/react-codemirror";
@@ -147,6 +149,10 @@ export function ConfigurationPage() {
       />
 
       <MacProfiles />
+
+      <ProfileSectionsCard />
+
+      <ExternalResourcesCard />
 
       <Card className="overflow-hidden">
         <CardHeader className="flex-row items-center justify-between gap-4 border-b border-border/55 pb-4">

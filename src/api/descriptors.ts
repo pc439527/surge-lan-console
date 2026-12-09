@@ -80,6 +80,8 @@ export interface ApiDescriptor<T = unknown> {
   responseType: ApiResponseType;
   /** Capability feature gated by this endpoint (nav/health/assertions). */
   feature?: CapabilityFeature;
+  /** Optional query params required when probing this endpoint (e.g. geoip?ip=1.1.1.1). */
+  probeParams?: Record<string, unknown>;
   /**
    * Response parser — the SAME one the page / SurgeClient runs. Only
    * descriptors with a normalize function are probed by Diagnostics and the
@@ -126,10 +128,15 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     path: ENDPOINTS.outboundGlobal,
     responseType: "json",
     // Parser parity with SurgeClient.getGlobalOutboundPolicy. normalize only —
-    // this backs the capability probe that gates the Dashboard "Final 回退"
-    // row (the row hides itself on 404/parse errors), not a Diagnostics-listed
-    // page parser, so no summarize pair is declared here.
+    // this backs the capability probe that gates the Dashboard global outbound
+    // control, not a Diagnostics-listed page parser, so no summarize pair is declared.
     normalize: (raw) => parseOrThrow(globalOutboundSchema, raw, ENDPOINTS.outboundGlobal),
+  }),
+  descriptor({
+    id: "outbound.global.set",
+    method: "POST",
+    path: ENDPOINTS.outboundGlobal,
+    responseType: "json",
   }),
 
   // ── Features (toggle capabilities) ─────────────────────────
@@ -290,23 +297,46 @@ export const API_DESCRIPTORS: readonly ApiDescriptor<unknown>[] = [
     minVersion: "5.22.0",
     minVersions: { ios: "5.22.0", macos: "6.9.0" },
   }),
-  descriptor({ id: "externalResources.list", method: "GET", path: "/v1/external_resources", responseType: "json", minVersions: { ios: "5.23.0", macos: "6.10.0" } }),
+  descriptor({ id: "externalResources.list", method: "GET", path: ENDPOINTS.externalResources, responseType: "json", minVersions: { ios: "5.23.0", macos: "6.10.0" } }),
+  descriptor({ id: "externalResources.update", method: "POST", path: ENDPOINTS.externalResourcesUpdate, responseType: "json", minVersions: { ios: "5.23.0", macos: "6.10.0" } }),
+  descriptor({ id: "policies.avoided.list", method: "GET", path: ENDPOINTS.policiesAvoided, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "policies.avoided.set", method: "POST", path: ENDPOINTS.policiesAvoided, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "modules.detail", method: "GET", path: ENDPOINTS.modulesDetail, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "profiles.sections", method: "GET", path: ENDPOINTS.profilesSections, responseType: "json", minVersions: { ios: "6.1.0", tvos: "6.1.0", macos: "6.11.0" } }),
+  descriptor({ id: "profiles.section.get", method: "GET", path: ENDPOINTS.profilesSection, responseType: "json", minVersions: { ios: "6.1.0", tvos: "6.1.0", macos: "6.11.0" } }),
+  descriptor({ id: "profiles.section.set", method: "POST", path: ENDPOINTS.profilesSection, responseType: "json", minVersions: { ios: "6.1.0", tvos: "6.1.0", macos: "6.11.0" } }),
+  descriptor({ id: "capture.filters.get", method: "GET", path: ENDPOINTS.captureFilters, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "capture.filters.set", method: "POST", path: ENDPOINTS.captureFilters, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "capture.sessions.list", method: "GET", path: ENDPOINTS.captureSessions, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "capture.sessions.requests", method: "GET", path: ENDPOINTS.captureSessionRequests, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "capture.sessions.data", method: "GET", path: ENDPOINTS.captureSessionData, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.11.0" } }),
+  descriptor({ id: "traffic.speed", method: "GET", path: ENDPOINTS.trafficSpeed, responseType: "json", minVersions: { ios: "6.1.0", macos: "6.13.0" } }),
+  descriptor({ id: "diagnosticSettings.get", method: "GET", path: ENDPOINTS.diagnosticSettings, responseType: "json", minVersions: { ios: "6.1.0", macos: "6.13.0" } }),
+  descriptor({ id: "diagnosticSettings.set", method: "POST", path: ENDPOINTS.diagnosticSettings, responseType: "json", minVersions: { ios: "6.1.0", macos: "6.13.0" } }),
+  descriptor({ id: "ponte.restart", method: "POST", path: ENDPOINTS.ponteRestart, responseType: "json", minVersions: { ios: "6.0.0", macos: "6.12.0" } }),
   descriptor({
     id: "geoip.get",
     method: "GET",
     path: ENDPOINTS.geoip,
     responseType: "json",
     minVersions: { ios: "5.23.0", macos: "6.10.0" },
-    // Same passthrough parser as SurgeClient.getGeoIp: the payload shape is
-    // not fixture-verified, so only the rendered fields are modelled.
+    probeParams: { ip: "1.1.1.1" },
+    // Same passthrough parser as SurgeClient.getGeoIp (handles official nullable fields).
     normalize: (raw) => parseOrThrow(geoipResponseSchema, raw, ENDPOINTS.geoip),
-    summarize: (data) => data.country ?? data.iso ?? "0 geo fields",
+    summarize: (data) => {
+      const parts = [
+        data.country ?? data.iso,
+        typeof data.asn === "number" ? `AS${data.asn}` : null,
+        data.organization ?? data.isp,
+      ].filter((part): part is string => Boolean(part && part.trim()));
+      return parts.length > 0 ? parts.join(" · ") : "0 geo fields";
+    },
   }),
   descriptor({ id: "features.systemProxy.set", method: "POST", path: MAC_ENDPOINTS.systemProxy, responseType: "json", platforms: ["macos"] }),
   descriptor({ id: "features.enhancedMode.set", method: "POST", path: MAC_ENDPOINTS.enhancedMode, responseType: "json", platforms: ["macos"] }),
-  descriptor({ id: "log.level", method: "POST", path: "/v1/log/level", responseType: "json" }),
-  descriptor({ id: "mitm.ca", method: "GET", path: "/v1/mitm/ca", responseType: "binary" }),
-  descriptor({ id: "engine.stop", method: "POST", path: "/v1/stop", responseType: "json", platforms: ["ios", "macos"] }),
+  descriptor({ id: "log.level", method: "POST", path: ENDPOINTS.logLevel, responseType: "json", minVersions: { ios: "6.1.0", macos: "6.13.0" } }),
+  descriptor({ id: "mitm.ca", method: "GET", path: ENDPOINTS.mitmCa, responseType: "binary" }),
+  descriptor({ id: "engine.stop", method: "POST", path: ENDPOINTS.engineStop, responseType: "json", platforms: ["ios", "macos"] }),
   descriptor({ id: "features.systemProxy", method: "GET", path: MAC_ENDPOINTS.systemProxy, responseType: "json", platforms: ["macos"], normalize: parseMacFeature, summarize: (data) => data.enabled ? "开启" : "关闭" }),
   descriptor({ id: "features.enhancedMode", method: "GET", path: MAC_ENDPOINTS.enhancedMode, responseType: "json", platforms: ["macos"], normalize: parseMacFeature, summarize: (data) => data.enabled ? "开启" : "关闭" }),
 ];

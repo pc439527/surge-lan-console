@@ -58,7 +58,9 @@ export async function runApiDiagnostics(
 ): Promise<DiagnosticsReport> {
   const results: EndpointDiagnostic[] = [];
   for (const adapter of ENDPOINT_REGISTRY) {
-    const probe = await client.probeEndpoint(adapter.endpoint, signal);
+    const probe = adapter.probeParams
+      ? await client.probeEndpoint(adapter.endpoint, signal, adapter.probeParams)
+      : await client.probeEndpoint(adapter.endpoint, signal);
     results.push(classifyProbe(adapter, probe.raw, probe.status, probe.latencyMs, probe.error));
   }
   return { connectionLabel, ranAt: Date.now(), endpoints: results };

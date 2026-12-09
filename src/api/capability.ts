@@ -135,7 +135,10 @@ export async function probeCapabilities(
   const settled = await Promise.allSettled(
     CAPABILITY_ENDPOINTS.map(async (endpoint) => {
       try {
-        const probe = await client.probeEndpoint(endpoint, signal);
+        const probeParams = ADAPTERS.get(endpoint)?.probeParams;
+        const probe = probeParams
+          ? await client.probeEndpoint(endpoint, signal, probeParams)
+          : await client.probeEndpoint(endpoint, signal);
         return [endpoint, classifyEndpointProbe(endpoint, probe)] as const;
       } catch {
         // probeEndpoint 理论上会自行捕获错误，此处兜底：当作不可达。

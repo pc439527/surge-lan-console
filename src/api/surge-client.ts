@@ -9,15 +9,29 @@ import { ENDPOINTS } from "./endpoints";
 import { SurgeError } from "./errors";
 import { z } from "zod";
 import {
+  avoidedPoliciesSchema,
+  captureFiltersSchema,
+  captureSessionDataSchema,
+  captureSessionRequestsSchema,
+  captureSessionsSchema,
+  diagnosticSettingsSchema,
+  externalResourcesSchema,
+  externalResourcesUpdateResponseSchema,
   globalOutboundSchema,
   geoipResponseSchema,
+  moduleDetailSchema,
   modulesSchema,
   outboundStateSchema,
   parseOrThrow,
+  policyDetailSchema,
   policyGroupsSchema,
+  profileSectionContentSchema,
+  profileSectionSaveResultSchema,
+  profileSectionsResponseSchema,
   requestItemSchema,
   scriptingsSchema,
   trafficSchema,
+  trafficSpeedSchema,
   trafficSummarySchema,
 } from "./schemas";
 import { normalizeDns } from "./normalize/dns";
@@ -25,27 +39,43 @@ import { normalizePolicies } from "./normalize/policies";
 import { normalizeEvents } from "./normalize/events";
 import { normalizeRules } from "./normalize/rules";
 import type {
+  AvoidedPolicies,
+  CaptureFilterPatch,
+  CaptureFiltersState,
+  CaptureSessionDataResponse,
+  CaptureSessionRequestsResponse,
+  CaptureSessionSummary,
+  DiagnosticSettings,
   DnsCacheEntry,
   DnsResult,
   EventLevel,
   EventList,
+  ExternalResource,
+  ExternalResourcesUpdateResult,
   FeatureState,
   GeoIpInfo,
   GroupSelection,
   GroupTestResult,
+  ModuleDetail,
   ModuleInfo,
   Modules,
   OutboundMode,
   Policies,
   PolicyBenchmarkResults,
+  PolicyDetail,
   PolicyGroupTestResults,
   PolicyGroups,
   ProfileInfo,
+  ProfileSectionContent,
+  ProfileSectionSaveResult,
+  ProfileSectionSummary,
   RecentRequests,
   RequestItem,
   RuleInfo,
   Scriptings,
+  SurgeLogLevel,
   Traffic,
+  TrafficSpeed,
   TrafficSummary,
 } from "./types";
 
@@ -225,6 +255,14 @@ export class SurgeClient {
     const body = devicePatchSchema.parse(patch);
     await this.macWrite(MAC_ENDPOINTS.devices, body);
   }
+  async getDeviceIconBlob(iconId: string, signal?: AbortSignal): Promise<Blob> {
+    const res = await this.http.get<Blob>(MAC_ENDPOINTS.deviceIcon, {
+      params: { id: iconId },
+      responseType: "blob",
+      signal,
+    } as AxiosRequestConfig);
+    return res.data;
+  }
 
   constructor(private readonly config: SurgeConnectionConfig) {
     if (!config.proxyBaseUrl) {
@@ -365,6 +403,11 @@ export class SurgeClient {
     return parseOrThrow(globalOutboundSchema, raw, ENDPOINTS.outboundGlobal).policy;
   }
 
+  /** POST /v1/outbound/global {"policy": "..."} */
+  async setGlobalOutboundPolicy(policy: string, signal?: AbortSignal): Promise<void> {
+    await this.post<void>(ENDPOINTS.outboundGlobal, { policy }, signal);
+  }
+
   // ── Policies ──────────────────────────────────────────────────
   /** Include external policies on newer engines; older engines keep the legacy read.
    * A successful response may ignore the parameter, so it does not prove support.
@@ -391,6 +434,30 @@ export class SurgeClient {
 
   private parsePolicies(raw: unknown): Policies {
     return normalizePolicies(raw);
+  }
+
+  /** GET /v1/policies/detail?policy_name=... */
+  async getPolicyDetail(policyName: string, signal?: AbortSignal): Promise<PolicyDetail> {
+    const raw = await this.get<unknown>(ENDPOINTS.policyDetail, { policy_name: policyName }, signal);
+    return parseOrThrow(policyDetailSchema, raw, ENDPOINTS.policyDetail);
+  }
+
+  /** GET /v1/policies/avoided (Mac 6.11.0+ / iOS 6.0.0+) */
+  async getAvoidedPolicies(signal?: AbortSignal): Promise<string[]> {
+    const raw = await this.get<unknown>(ENDPOINTS.policiesAvoided, undefined, signal);
+    return parseOrThrow(avoidedPoliciesSchema, raw, ENDPOINTS.policiesAvoided).policies;
+  }
+
+  /** POST /v1/policies/avoided {"policy_name": "...", "avoided": bool} */
+  async setPolicyAvoided(policyName: string, avoided: boolean, signal?: AbortSignal): Promise<AvoidedPolicies> {
+    const raw = await this.post<unknown>(ENDPOINTS.policiesAvoided, { policy_name: policyName, avoided }, signal);
+    return parseOrThrow(avoidedPoliciesSchema, raw, ENDPOINTS.policiesAvoided);
+  }
+
+  /** POST /v1/policies/avoided {"clear": true} */
+  async clearAvoidedPolicies(signal?: AbortSignal): Promise<AvoidedPolicies> {
+    const raw = await this.post<unknown>(ENDPOINTS.policiesAvoided, { clear: true }, signal);
+    return parseOrThrow(avoidedPoliciesSchema, raw, ENDPOINTS.policiesAvoided);
   }
 
   /** GET /v1/policy_groups -> { [groupName]: Policy[] } — strict map validation. */
@@ -494,6 +561,12 @@ export class SurgeClient {
     return parseOrThrow(trafficSummarySchema, summary, ENDPOINTS.traffic);
   }
 
+  /** GET /v1/traffic/speed (Mac 6.13.0+ / iOS 6.1.0+) — current speed + 60s history. */
+  async getTrafficSpeed(signal?: AbortSignal): Promise<TrafficSpeed> {
+    const raw = await this.get<unknown>(ENDPOINTS.trafficSpeed, undefined, signal);
+    return parseOrThrow(trafficSpeedSchema, raw, ENDPOINTS.trafficSpeed);
+  }
+
   // ── Events & Rules ────────────────────────────────────────────
   /** GET /v1/events -> { events: [...] } (normalized — same parser Diagnostics uses, T01/T03). */
   async getEvents(signal?: AbortSignal): Promise<EventList> {
@@ -555,8 +628,36 @@ export class SurgeClient {
   async getModuleList(signal?: AbortSignal): Promise<ModuleInfo[]> {
     const raw = await this.getModules(signal);
     const enabled = new Set(raw.enabled);
-    const all = new Set<string>([...raw.enabled, ...raw.available]);
-    return [...all].map((name) => ({ name, enabled: enabled.has(name) }));
+    const metaByName = new Map((raw.modules ?? []).map((item) => [item.name, item]));
+    const all = new Set<string>([
+      ...raw.enabled,
+      ...raw.available,
+      ...(raw.modules ?? []).map((item) => item.name),
+    ]);
+    return [...all].map((name) => {
+      const meta = metaByName.get(name);
+      return {
+        name,
+        enabled: enabled.has(name),
+        ...(meta ? {
+          type: meta.type,
+          path: meta.path,
+          description: meta.description,
+          category: meta.category,
+          header: meta.header,
+          arguments: meta.arguments,
+          updatedAt: meta["updated-at"],
+          sections: meta.sections,
+          loadError: meta["load-error"],
+        } : {}),
+      };
+    });
+  }
+
+  /** GET /v1/modules/detail?name=... (Mac 6.11.0+ / iOS 6.0.0+) */
+  async getModuleDetail(name: string, signal?: AbortSignal): Promise<ModuleDetail> {
+    const raw = await this.get<unknown>(ENDPOINTS.modulesDetail, { name }, signal);
+    return parseOrThrow(moduleDetailSchema, raw, ENDPOINTS.modulesDetail);
   }
 
   /** POST /v1/modules { [name]: bool } */
@@ -610,6 +711,128 @@ export class SurgeClient {
     await this.post<void>(ENDPOINTS.profilesReload, undefined, signal);
   }
 
+  // ── Profile Sections (Mac 6.11.0+ / iOS & tvOS 6.1.0+) ────────
+  async getProfileSections(signal?: AbortSignal): Promise<ProfileSectionSummary[]> {
+    const raw = await this.get<unknown>(ENDPOINTS.profilesSections, undefined, signal);
+    const parsed = parseOrThrow(profileSectionsResponseSchema, raw, ENDPOINTS.profilesSections);
+    const list = Array.isArray(parsed) ? parsed : parsed.sections;
+    return list.map((item) => ({
+      ...item,
+      readonlyReason: item.readonlyReason ?? item["readonly-reason"] ?? item.reason ?? null,
+    }));
+  }
+
+  async getProfileSection(name: string, signal?: AbortSignal): Promise<ProfileSectionContent> {
+    const raw = await this.get<unknown>(ENDPOINTS.profilesSection, { name }, signal);
+    const parsed = parseOrThrow(profileSectionContentSchema, raw, ENDPOINTS.profilesSection);
+    return { ...parsed, name: parsed.name ?? name };
+  }
+
+  async saveProfileSection(
+    name: string,
+    content: string,
+    revision?: string,
+    signal?: AbortSignal,
+  ): Promise<ProfileSectionSaveResult> {
+    const body = revision ? { name, content, revision } : { name, content };
+    const raw = await this.post<unknown>(ENDPOINTS.profilesSection, body, signal);
+    return parseOrThrow(profileSectionSaveResultSchema, raw, ENDPOINTS.profilesSection);
+  }
+
+  // ── External Resources (Mac 6.10.0+ / iOS 5.23.0+) ───────────
+  async getExternalResources(signal?: AbortSignal): Promise<ExternalResource[]> {
+    const raw = await this.get<unknown>(ENDPOINTS.externalResources, undefined, signal);
+    return parseOrThrow(externalResourcesSchema, raw, ENDPOINTS.externalResources).defines;
+  }
+
+  async updateExternalResources(key: string, signal?: AbortSignal): Promise<ExternalResourcesUpdateResult> {
+    const raw = await this.post<unknown>(ENDPOINTS.externalResourcesUpdate, { key }, signal);
+    return parseOrThrow(externalResourcesUpdateResponseSchema, raw, ENDPOINTS.externalResourcesUpdate);
+  }
+
+  // ── HTTP Capture Filters & Saved Sessions (Mac 6.11.0+ / iOS 6.0.0+) ──
+  async getCaptureFilters(signal?: AbortSignal): Promise<CaptureFiltersState> {
+    const raw = await this.get<unknown>(ENDPOINTS.captureFilters, undefined, signal);
+    return parseOrThrow(captureFiltersSchema, raw, ENDPOINTS.captureFilters);
+  }
+
+  async updateCaptureFilters(patch: CaptureFilterPatch, signal?: AbortSignal): Promise<unknown> {
+    return this.post<unknown>(ENDPOINTS.captureFilters, patch, signal);
+  }
+
+  async getCaptureSessions(includeSize = false, signal?: AbortSignal): Promise<CaptureSessionSummary[]> {
+    const raw = await this.get<unknown>(
+      ENDPOINTS.captureSessions,
+      includeSize ? { include_size: "true" } : undefined,
+      signal,
+    );
+    return parseOrThrow(captureSessionsSchema, raw, ENDPOINTS.captureSessions).sessions;
+  }
+
+  async getCaptureSessionRequests(
+    name: string,
+    opts?: { offset?: number; limit?: number; filter?: string },
+    signal?: AbortSignal,
+  ): Promise<CaptureSessionRequestsResponse> {
+    const params: Record<string, unknown> = {
+      name,
+      offset: opts?.offset ?? 0,
+      limit: opts?.limit ?? 100,
+    };
+    if (opts?.filter?.trim()) params.filter = opts.filter.trim();
+    const raw = await this.get<unknown>(ENDPOINTS.captureSessionRequests, params, signal);
+    const parsed = parseOrThrow(captureSessionRequestsSchema, raw, ENDPOINTS.captureSessionRequests);
+    return {
+      ...parsed,
+      requests: parsed.requests.map((item) => ({ ...item, raw: item })),
+    };
+  }
+
+  async getCaptureSessionData(
+    name: string,
+    key: string,
+    type: "request" | "response",
+    opts?: { offset?: number; length?: number },
+    signal?: AbortSignal,
+  ): Promise<CaptureSessionDataResponse> {
+    const params: Record<string, unknown> = { name, key, type };
+    if (opts?.offset !== undefined) params.offset = opts.offset;
+    if (opts?.length !== undefined) params.length = opts.length;
+    const raw = await this.get<unknown>(ENDPOINTS.captureSessionData, params, signal);
+    return parseOrThrow(captureSessionDataSchema, raw, ENDPOINTS.captureSessionData);
+  }
+
+  // ── Diagnostic Settings & Operations (Mac 6.12.0–6.13.0+) ─────
+  async getDiagnosticSettings(signal?: AbortSignal): Promise<DiagnosticSettings> {
+    const raw = await this.get<unknown>(ENDPOINTS.diagnosticSettings, undefined, signal);
+    return parseOrThrow(diagnosticSettingsSchema, raw, ENDPOINTS.diagnosticSettings);
+  }
+
+  async updateDiagnosticSettings(patch: DiagnosticSettings, signal?: AbortSignal): Promise<DiagnosticSettings> {
+    const raw = await this.post<unknown>(ENDPOINTS.diagnosticSettings, patch, signal);
+    return parseOrThrow(diagnosticSettingsSchema, raw, ENDPOINTS.diagnosticSettings);
+  }
+
+  async setLogLevel(level: SurgeLogLevel, signal?: AbortSignal): Promise<void> {
+    await this.post<void>(ENDPOINTS.logLevel, { level }, signal);
+  }
+
+  async restartPonte(signal?: AbortSignal): Promise<void> {
+    await this.post<void>(ENDPOINTS.ponteRestart, undefined, signal);
+  }
+
+  async stopEngine(signal?: AbortSignal): Promise<void> {
+    await this.post<void>(ENDPOINTS.engineStop, undefined, signal);
+  }
+
+  async getMitmCaBlob(signal?: AbortSignal): Promise<Blob> {
+    const res = await this.http.get<Blob>(ENDPOINTS.mitmCa, {
+      responseType: "blob",
+      signal,
+    } as AxiosRequestConfig);
+    return res.data;
+  }
+
   // ── Metrics (V2, capability-gated) ────────────────────────────
   async getMetrics(signal?: AbortSignal): Promise<string> {
     const raw = await this.macRead(ENDPOINTS.metrics, signal);
@@ -626,12 +849,13 @@ export class SurgeClient {
   async probeEndpoint(
     endpoint: string,
     signal?: AbortSignal,
+    params?: Record<string, unknown>,
   ): Promise<{ status: number | null; latencyMs: number | null; raw: unknown; error?: SurgeError }> {
     const started = performance.now();
     try {
-      const raw = (Object.values(MAC_ENDPOINTS) as string[]).includes(endpoint)
+      const raw = !params && (Object.values(MAC_ENDPOINTS) as string[]).includes(endpoint)
         ? await this.macRead(endpoint, signal)
-        : await this.get<unknown>(endpoint, undefined, signal);
+        : await this.get<unknown>(endpoint, params, signal);
       return { status: 200, latencyMs: Math.round(performance.now() - started), raw };
     } catch (error) {
       const latency = Math.round(performance.now() - started);

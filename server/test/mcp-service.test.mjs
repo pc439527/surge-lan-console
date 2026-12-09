@@ -42,7 +42,7 @@ test("rejects unreviewed, destructive or missing readOnly hints without executin
   await assert.rejects(() => new McpService(changed).call(credentials, "get_status", {}), { code: "mcp_tool_forbidden" });
   assert.ok(!changed.calls.some((x) => x.method === "tools/call"));
 });
-for (const [status, body, code] of [[404, {}, "mcp_unsupported"], [405, {}, "mcp_unsupported"], [403, { error: "The MCP endpoint is disabled. Set http-api-mcp = true in [General] to enable it." }, "mcp_disabled"], [403, {}, "mcp_authentication"], [401, {}, "mcp_authentication"], [500, {}, "mcp_http_error"]]) {
+for (const [status, body, code] of [[404, {}, "mcp_unsupported"], [405, {}, "mcp_unsupported"], [403, { error: "The MCP endpoint is disabled. Set http-api-mcp = true in [General] to enable it." }, "mcp_disabled"], [403, { error: "MCP requires an active feature subscription (locked)." }, "mcp_subscription_locked"], [403, {}, "mcp_authentication"], [401, {}, "mcp_authentication"], [500, {}, "mcp_http_error"]]) {
   test(`MCP ${status} maps to ${code} without retrying or echoing the response`, async () => {
     const t = transport(() => ({ status, body }));
     await assert.rejects(() => new McpService(t).inspect(credentials), { code });

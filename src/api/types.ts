@@ -32,7 +32,17 @@ export interface ConnectorTraffic {
   outMaxSpeed: number;
   out: number;
   inMaxSpeed: number;
+  /** Bytes (in + out) carried by proxy tests rather than real requests (Mac 6.11+ / iOS 6.0+). */
+  testBytes?: number;
   statistics?: ConnectorStat[];
+}
+
+/** GET /v1/traffic/speed (Mac 6.13.0+ / iOS 6.1.0+) */
+export interface TrafficSpeed {
+  in: number;
+  out: number;
+  downloadSpeedHistory: number[];
+  uploadSpeedHistory: number[];
 }
 
 export interface ConnectorStat {
@@ -164,15 +174,22 @@ export interface RequestItem {
 }
 
 /**
- * GET /v1/geoip?ip=… — documented but not fixture-verified; only the fields
- * the request drawer renders are modelled, unknown extras survive the parse.
+ * GET /v1/geoip?ip=… (Mac 6.10.0+ / iOS 5.23.0+).
+ * Official fields: address, country (ISO alpha-2 or null), asn (number or null),
+ * organization (string or null), geoip-db-date, asn-db-date.
+ * Legacy optional fields (iso/region/city/isp) stay supported for backwards compatibility.
  */
 export interface GeoIpInfo {
-  country?: string;
-  iso?: string;
-  region?: string;
-  city?: string;
-  isp?: string;
+  address?: string | null;
+  country?: string | null;
+  asn?: number | null;
+  organization?: string | null;
+  "geoip-db-date"?: number | null;
+  "asn-db-date"?: number | null;
+  iso?: string | null;
+  region?: string | null;
+  city?: string | null;
+  isp?: string | null;
   [key: string]: unknown;
 }
 
@@ -221,15 +238,45 @@ export interface DnsCacheEntry {
   raw?: unknown;
 }
 
-/** GET /v1/modules -> { enabled: string[], available: string[] } */
+/** Rich module metadata returned by GET /v1/modules (Mac 6.11.0+ / iOS 6.0.0+). */
+export interface ModuleMetadata {
+  name: string;
+  enabled: boolean;
+  type?: "internal" | "local" | "installed" | string;
+  path?: string | null;
+  description?: string | null;
+  category?: string | null;
+  header?: Record<string, string>;
+  arguments?: string[];
+  "updated-at"?: number | null;
+  sections?: Record<string, number>;
+  "load-error"?: string | null;
+}
+
+/** GET /v1/modules/detail?name=... (Mac 6.11.0+ / iOS 6.0.0+) */
+export interface ModuleDetail extends ModuleMetadata {
+  text: string;
+}
+
+/** GET /v1/modules -> { enabled: string[], available: string[], modules?: ModuleMetadata[] } */
 export interface Modules {
   enabled: string[];
   available: string[];
+  modules?: ModuleMetadata[];
 }
 
 export interface ModuleInfo {
   name: string;
   enabled: boolean;
+  type?: string;
+  path?: string | null;
+  description?: string | null;
+  category?: string | null;
+  header?: Record<string, string>;
+  arguments?: string[];
+  updatedAt?: number | null;
+  sections?: Record<string, number>;
+  loadError?: string | null;
 }
 
 /** GET /v1/scripting -> { scripts: [...] } */
@@ -260,4 +307,138 @@ export interface ProfileInfo {
   name: string;
   profile: string;
   originalProfile: string;
+}
+
+/** GET /v1/policies/avoided & POST /v1/policies/avoided (Mac 6.11.0+ / iOS 6.0.0+) */
+export interface AvoidedPolicies {
+  policies: string[];
+}
+
+/** GET /v1/policies/detail?policy_name=... */
+export type PolicyDetail = Record<string, unknown>;
+
+/** GET /v1/external_resources (Mac 6.10.0+ / iOS 5.23.0+) */
+export interface ExternalResource {
+  path: string;
+  type: "ruleset" | "domainset" | "script" | "policy-group" | "data" | string;
+  key: string;
+  local: boolean;
+  ready: boolean;
+  updatedAt?: number;
+  updating?: boolean;
+  fromModule?: string | null;
+  error?: string | null;
+}
+
+export interface ExternalResourcesResponse {
+  defines: ExternalResource[];
+}
+
+/** POST /v1/external_resources/update -> { [key]: "success" | errorMessage } */
+export type ExternalResourcesUpdateResult = Record<string, string>;
+
+/** GET /v1/profiles/sections (Mac 6.11.0+ / iOS & tvOS 6.1.0+) */
+export interface ProfileSectionSummary {
+  name: string;
+  file?: string;
+  editable?: boolean;
+  readonlyReason?: string | null;
+  revision?: string;
+  [key: string]: unknown;
+}
+
+export interface ProfileSectionContent {
+  name: string;
+  content: string;
+  revision?: string;
+  file?: string;
+  editable?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ProfileSectionSaveResult {
+  file?: string;
+  changed?: boolean;
+  revision?: string;
+  [key: string]: unknown;
+}
+
+/** GET / POST /v1/capture/filters (Mac 6.11.0+ / iOS 6.0.0+) */
+export type CaptureFilterScope = "in-memory" | "on-disk";
+export type CaptureFilterType = "off" | "with-keywords" | "without-keywords" | "pattern";
+
+export interface CaptureFilterConfig {
+  httpOnly: boolean;
+  hideCrashReporterRequests: boolean;
+  hideAppleRequests: boolean;
+  hideUDP: boolean;
+  type: CaptureFilterType | string;
+  keywords: string[];
+  disabledKeywords: string[];
+}
+
+export interface CaptureFiltersState {
+  active: CaptureFilterScope | string;
+  filters: Record<string, CaptureFilterConfig>;
+}
+
+export interface CaptureFilterPatch {
+  scope: CaptureFilterScope;
+  httpOnly?: boolean;
+  hideCrashReporterRequests?: boolean;
+  hideAppleRequests?: boolean;
+  hideUDP?: boolean;
+  type?: CaptureFilterType;
+  keywords?: string[];
+  disabledKeywords?: string[];
+}
+
+/** GET /v1/capture/sessions* (Mac 6.11.0+ / iOS 6.0.0+) */
+export interface CaptureSessionSummary {
+  name: string;
+  active: boolean;
+  createdDate?: number;
+  requestCount?: number;
+  size?: number;
+  source?: string;
+  startDate?: number;
+  endDate?: number;
+  endReason?: string;
+  limits?: { time?: number; size?: number; requestCount?: number };
+  filter?: Partial<CaptureFilterConfig>;
+}
+
+export interface CaptureSessionRequest extends RequestItem {
+  key: string;
+}
+
+export interface CaptureSessionRequestsResponse {
+  session: string;
+  active: boolean;
+  total: number;
+  matched?: number;
+  offset: number;
+  returned: number;
+  requests: CaptureSessionRequest[];
+}
+
+export interface CaptureSessionDataResponse {
+  session: string;
+  key: string;
+  type: "request" | "response";
+  length: number;
+  offset: number;
+  truncated: boolean;
+  data: string;
+}
+
+/** GET / POST /v1/diagnostic-settings (Mac 6.13.0+ / iOS 6.1.0+) */
+export type SurgeLogLevel = "verbose" | "info" | "notify" | "warning";
+
+export interface DiagnosticSettings {
+  "log-level"?: SurgeLogLevel | string;
+  "log-file-size-limit"?: number;
+  "debug-cpu-usage"?: boolean;
+  "ponte-debug-notification"?: boolean;
+  [key: string]: unknown;
 }

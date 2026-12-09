@@ -36,6 +36,16 @@ describe("Mac raw contracts", () => {
     expect(device.hasTCPConnection).toBeUndefined();
     expect(device.topHostBySingleConnectionTraffic).toBeUndefined();
   });
+  it("tolerates offline/saved devices with omitted or null displayIPAddress and optional fields", () => {
+    const devices = parseGatewayDevices({
+      devices: [
+        { identifier: "offline-1", physicalAddress: "02:00:00:00:00:09", name: "Offline Mac", dhcpGatewayEnabled: true },
+        { identifier: "offline-2", physicalAddress: null, name: null, displayIPAddress: null, dhcpGatewayEnabled: null, vendor: null, dhcpDevice: null },
+      ],
+    });
+    expect(devices[0]).toMatchObject({ identifier: "offline-1", displayIPAddress: "", name: "Offline Mac", dhcpGatewayEnabled: true });
+    expect(devices[1]).toMatchObject({ identifier: "offline-2", physicalAddress: "", name: "", displayIPAddress: "", dhcpGatewayEnabled: false });
+  });
   it("rejects wrong stat types and truncated byte buckets instead of guessing", () => {
     const base = { physicalAddress: "02:00:00:00:00:02", identifier: "d", name: "n", displayIPAddress: "192.0.2.9", dhcpGatewayEnabled: true };
     expect(() => parseGatewayDevices({ devices: [{ ...base, inBytesStat: { m5: "12" } }] })).toThrow(expect.objectContaining({ kind: "parse-error" }));

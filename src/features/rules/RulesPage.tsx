@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { Pencil, Search } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { MetricStrip } from "@/components/ui/MetricStrip";
@@ -16,6 +17,7 @@ import type { RuleInfo } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { CapabilityNotice } from "@/features/shared/CapabilityNotice";
 import { useCapabilityFeature } from "@/features/shared/capability";
+import { ProfileSectionEditorDrawer } from "@/features/profiles/ProfileSectionsCard";
 
 const TYPE_FILTERS = ["all", "DOMAIN", "RULE-SET", "IP-CIDR", "GEOIP", "FINAL", "DOMAIN-SUFFIX", "PROCESS-NAME"];
 
@@ -24,6 +26,7 @@ export function RulesPage() {
   const surgeClient = useSurgeClient();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
+  const [editingRuleSection, setEditingRuleSection] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useKeyboardShortcuts({ "/": () => searchRef.current?.focus() });
@@ -72,6 +75,14 @@ export function RulesPage() {
         eyebrow="Surge"
         title="规则"
         description="查看当前配置正在使用的规则，并按类型、内容或策略快速筛选。"
+        actions={
+          !capUnsupported && typeof surgeClient?.getProfileSection === "function" ? (
+            <Button size="sm" variant="secondary" onClick={() => setEditingRuleSection(true)}>
+              <Pencil className="h-3.5 w-3.5" />
+              编辑 [Rule] 分节
+            </Button>
+          ) : undefined
+        }
       />
 
       {capUnsupported ? (
@@ -170,6 +181,13 @@ export function RulesPage() {
             </CardContent>
           </Card>
         </>
+      )}
+
+      {editingRuleSection && (
+        <ProfileSectionEditorDrawer
+          sectionName="Rule"
+          onClose={() => setEditingRuleSection(false)}
+        />
       )}
     </div>
   );

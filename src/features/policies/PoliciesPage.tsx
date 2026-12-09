@@ -1,9 +1,13 @@
 import { ExternalPoliciesCard } from "./ExternalPoliciesCard";
+import { AvoidedPoliciesCard } from "./AvoidedPoliciesCard";
 import { useState } from "react";
-import { ArrowRight, CheckCircle2, Gauge, Loader2, RefreshCw, Zap } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { ArrowRight, Ban, CheckCircle2, Gauge, Info, Loader2, RefreshCw, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent } from "@/components/ui/Card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/Dialog";
 import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/Drawer";
 import { MetricStrip } from "@/components/ui/MetricStrip";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -11,6 +15,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { ErrorStateView } from "@/components/data-state";
+import { surgeKeys } from "@/lib/surge-keys";
 import { policyLatencyMs } from "@/lib/request";
 import { latencyTone } from "@/lib/latency";
 import { NodeLatencyBadge } from "@/features/node-quality/NodeLatencyBadge";
@@ -26,7 +31,8 @@ import {
 import { findFastestPolicy } from "./fastest-policy";
 
 export function PoliciesPage() {
-  const { client } = useSurgeClientState();
+  const { client, connectionId } = useSurgeClientState();
+  const queryClient = useQueryClient();
   const groups = usePolicyGroupsQuery();
   const groupNames = groups.data?.map((g) => g.name) ?? [];
   const selections = useGroupSelectionsQuery(groupNames);
@@ -34,8 +40,39 @@ export function PoliciesPage() {
   const selectFastest = useSelectFastestPolicyMutation();
   const testGroup = useTestGroupMutation();
   const [drawerGroup, setDrawerGroup] = useState<string | null>(null);
+  const [detailPolicy, setDetailPolicy] = useState<string | null>(null);
   const [testedGroups, setTestedGroups] = useState<Set<string>>(() => new Set());
   const testResults = usePolicyTestResultsQuery();
+
+  const avoidedQuery = useQuery({
+    queryKey: surgeKeys.policyAvoided(connectionId),
+    queryFn: ({ signal }) => client!.getAvoidedPolicies(signal),
+    enabled: !!client && typeof client.getAvoidedPolicies === "function",
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const toggleAvoided = useMutation({
+    mutationFn: ({ name, avoided }: { name: string; avoided: boolean }) =>
+      client!.setPolicyAvoided(name, avoided),
+    onSuccess: (res, { name, avoided }) => {
+      queryClient.setQueryData(surgeKeys.policyAvoided(connectionId), res.policies);
+      toast.success(avoided ? `已临时避让：${name}` : `已恢复自动选路：${name}`);
+    },
+    onError: () => toast.error("更新策略避让状态失败"),
+  });
+
+  const policyDetailQuery = useQuery({
+    queryKey: surgeKeys.policyDetail(connectionId, detailPolicy ?? ""),
+    queryFn: ({ signal }) => client!.getPolicyDetail(detailPolicy!, signal),
+    enabled: !!client && detailPolicy !== null && typeof client.getPolicyDetail === "function",
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const avoidedSet = new Set(avoidedQuery.data ?? []);
+  const supportsAvoid = !!client && typeof client.setPolicyAvoided === "function" && !avoidedQuery.isError;
+  const supportsDetail = !!client && typeof client.getPolicyDetail === "function";
 
   if (!client) return <NoClientNotice page="Policies" />;
 
@@ -161,6 +198,8 @@ export function PoliciesPage() {
         </>
       )}
 
+      <AvoidedPoliciesCard />
+
       <ExternalPoliciesCard />
 
       <Drawer open={!!drawerGroup} onOpenChange={(open) => { if (!open) setDrawerGroup(null); }}>
@@ -229,28 +268,59 @@ export function PoliciesPage() {
               <DrawerBody className="scrollbar-thin p-3">
                 {drawer.policies.map((policyName) => {
                   const isSelected = selections.data?.[drawer.name] === policyName;
+                  const isAvoided = avoidedSet.has(policyName);
                   const type = drawer.types[policyName];
                   return (
-                    <button
+                    <div
                       key={policyName}
-                      type="button"
-                      onClick={() => selectPolicy.mutate({ group: drawer.name, policy: policyName })}
-                      disabled={selectPolicy.isPending}
-                      className="touch-target flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left hover:bg-elevated/60"
+                      className="flex items-center gap-1 rounded-[10px] hover:bg-elevated/60"
                     >
-                      <span className={cn("h-1.5 w-1.5 shrink-0 rounded-pill", isSelected ? "bg-accent" : "bg-text-tertiary/40")} />
-                      <span className="min-w-0 flex-1 truncate text-[13px] text-text-primary">{policyName}</span>
-                      {type && <span className="shrink-0 font-mono text-[11px] text-text-tertiary">{type}</span>}
-                      {testedGroups.has(drawer.name) && (
-                        <NodeLatencyBadge
-                          latency={policyLatencyMs(testResults.data?.[drawer.name]?.[policyName])}
-                          reachable={testResults.data?.[drawer.name]?.[policyName]?.ok === true}
-                          // Cache write time of the last group test — stable across
-                          // renders so downstream memoization stays intact.
-                          testedAt={testResults.dataUpdatedAt || undefined}
-                        />
+                      <button
+                        type="button"
+                        onClick={() => selectPolicy.mutate({ group: drawer.name, policy: policyName })}
+                        disabled={selectPolicy.isPending}
+                        className="touch-target flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
+                      >
+                        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-pill", isSelected ? "bg-accent" : "bg-text-tertiary/40")} />
+                        <span className="min-w-0 flex-1 truncate text-[13px] text-text-primary">{policyName}</span>
+                        {isAvoided && <Badge variant="warning" className="shrink-0">已避让</Badge>}
+                        {type && <span className="shrink-0 font-mono text-[11px] text-text-tertiary">{type}</span>}
+                        {testedGroups.has(drawer.name) && (
+                          <NodeLatencyBadge
+                            latency={policyLatencyMs(testResults.data?.[drawer.name]?.[policyName])}
+                            reachable={testResults.data?.[drawer.name]?.[policyName]?.ok === true}
+                            // Cache write time of the last group test — stable across
+                            // renders so downstream memoization stays intact.
+                            testedAt={testResults.dataUpdatedAt || undefined}
+                          />
+                        )}
+                      </button>
+                      {supportsAvoid && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 w-8 shrink-0 px-0"
+                          title={isAvoided ? "取消临时避让" : "自动组临时避让此节点"}
+                          aria-label={isAvoided ? `取消避让 ${policyName}` : `临时避让 ${policyName}`}
+                          disabled={toggleAvoided.isPending}
+                          onClick={() => toggleAvoided.mutate({ name: policyName, avoided: !isAvoided })}
+                        >
+                          <Ban className={cn("h-3.5 w-3.5", isAvoided ? "text-warning" : "text-text-tertiary")} />
+                        </Button>
                       )}
-                    </button>
+                      {supportsDetail && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 w-8 shrink-0 px-0"
+                          title="查看策略详情"
+                          aria-label={`策略详情 ${policyName}`}
+                          onClick={() => setDetailPolicy(policyName)}
+                        >
+                          <Info className="h-3.5 w-3.5 text-text-tertiary" />
+                        </Button>
+                      )}
+                    </div>
                   );
                 })}
                 {drawer.policies.length === 0 && (
@@ -261,6 +331,32 @@ export function PoliciesPage() {
           )}
         </DrawerContent>
       </Drawer>
+
+      <Dialog open={detailPolicy !== null} onOpenChange={(open) => { if (!open) setDetailPolicy(null); }}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="break-all">{detailPolicy ?? "策略详情"}</DialogTitle>
+            <DialogDescription>来源：GET /v1/policies/detail</DialogDescription>
+          </DialogHeader>
+          {policyDetailQuery.isPending ? (
+            <div className="space-y-2 py-2">
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : policyDetailQuery.isError ? (
+            <ErrorStateView
+              error={policyDetailQuery.error}
+              api="/v1/policies/detail"
+              compact
+              onRetry={() => void policyDetailQuery.refetch()}
+            />
+          ) : policyDetailQuery.data ? (
+            <pre className="max-h-[55vh] overflow-auto rounded-[12px] border border-border/60 bg-surface-tertiary/45 p-3 font-mono text-xs leading-5 text-text-primary whitespace-pre-wrap break-all">
+              {JSON.stringify(policyDetailQuery.data, null, 2)}
+            </pre>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

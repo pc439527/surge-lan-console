@@ -23,6 +23,8 @@ import type { ApiDescriptor } from "./descriptors";
 export interface EndpointAdapter<T = unknown> {
   /** Surge HTTP API path, e.g. "/v1/rules". */
   endpoint: string;
+  /** Optional query params needed for probing (e.g. { ip: "1.1.1.1" } for /v1/geoip). */
+  probeParams?: Record<string, unknown>;
   /** Same normalizer the page / SurgeClient uses. Throws SurgeError on unrecognized shape. */
   normalize: (raw: unknown) => T;
   /** Short human summary, e.g. "72 raw · 72 parsed · 0 invalid". */
@@ -45,4 +47,11 @@ export const ENDPOINT_REGISTRY: EndpointAdapter<unknown>[] = (
     (d): d is ApiDescriptor<unknown> & { normalize: (raw: unknown) => unknown; summarize: (data: unknown) => string } =>
       typeof d.normalize === "function" && typeof d.summarize === "function",
   )
-  .map((d) => adapter({ endpoint: d.path, normalize: d.normalize, summarize: d.summarize }));
+  .map((d) =>
+    adapter({
+      endpoint: d.path,
+      ...(d.probeParams ? { probeParams: d.probeParams } : {}),
+      normalize: d.normalize,
+      summarize: d.summarize,
+    }),
+  );

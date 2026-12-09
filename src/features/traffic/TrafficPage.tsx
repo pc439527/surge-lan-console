@@ -13,6 +13,7 @@ import { DataEmpty, ErrorStateView } from "@/components/data-state";
 import { useSurgeClientState } from "@/app/surge-client-context";
 import { NoClientNotice } from "@/features/shared/NoClientNotice";
 import { summarizeTraffic } from "@/api/surge-client";
+import { surgeKeys } from "@/lib/surge-keys";
 import { useRawTrafficQuery, useTrafficAnalyticsQuery } from "@/features/shared/queries";
 import { usePageVisible } from "@/hooks/use-page-visibility";
 import { formatBytes, formatUptime } from "@/lib/format";
@@ -101,10 +102,39 @@ export function TrafficPage() {
     staleTime: 60_000,
   });
 
+  // Pre-warm the realtime speed chart using GET /v1/traffic/speed (Mac 6.13+ / iOS 6.1+).
+  // Silently falls back to regular /v1/traffic polling on older Surge engines.
+  const speedSeed = useQuery({
+    queryKey: surgeKeys.trafficSpeed(connectionId),
+    queryFn: ({ signal }) => client!.getTrafficSpeed(signal),
+    enabled: !!client && typeof client.getTrafficSpeed === "function",
+    staleTime: 30_000,
+    refetchInterval: false,
+    retry: false,
+  });
+
   useEffect(() => {
     setSamples([]);
     setHistoryRequested(false);
   }, [connectionId]);
+
+  useEffect(() => {
+    const seed = speedSeed.data;
+    if (!seed) return;
+    const count = Math.max(seed.downloadSpeedHistory.length, seed.uploadSpeedHistory.length);
+    if (count === 0) return;
+    setSamples((previous) => {
+      if (previous.length > 0) return previous;
+      const now = Date.now();
+      return Array.from({ length: count }, (_, idx) => ({
+        time: now - (count - 1 - idx) * 1000,
+        downloadRate: seed.downloadSpeedHistory[idx] ?? 0,
+        uploadRate: seed.uploadSpeedHistory[idx] ?? 0,
+        totalUpload: 0,
+        totalDownload: 0,
+      }));
+    });
+  }, [speedSeed.data]);
 
   useEffect(() => {
     if (!traffic.data || !visible) return;

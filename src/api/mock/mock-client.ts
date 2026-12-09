@@ -1,23 +1,40 @@
 import macFixture from "../fixtures/surge-mac611-redacted.json";
 import type { GatewayDevice, GatewayDevicePatch, MacFeature } from "../mac";
 import type {
+  AvoidedPolicies,
+  CaptureFilterPatch,
+  CaptureFiltersState,
+  CaptureSessionDataResponse,
+  CaptureSessionRequestsResponse,
+  CaptureSessionSummary,
+  DiagnosticSettings,
   DnsCacheEntry,
   DnsResult,
   EventList,
+  ExternalResource,
+  ExternalResourcesUpdateResult,
   FeatureState,
+  GeoIpInfo,
   GroupTestResult,
+  ModuleDetail,
   ModuleInfo,
   Modules,
   OutboundMode,
   Policies,
   PolicyBenchmarkResults,
+  PolicyDetail,
   PolicyGroupTestResults,
   PolicyGroups,
   ProfileInfo,
+  ProfileSectionContent,
+  ProfileSectionSaveResult,
+  ProfileSectionSummary,
   RequestItem,
   RuleInfo,
   Scriptings,
+  SurgeLogLevel,
   Traffic,
+  TrafficSpeed,
   TrafficSummary,
 } from "@/api/types";
 
@@ -431,7 +448,7 @@ export class MockSurgeClient {
       "/v1/features/system_proxy": await this.getMacFeature("systemProxy"),
       "/v1/features/enhanced_mode": await this.getMacFeature("enhancedMode"),
       "/v1/outbound": { mode: this.outboundMode },
-      "/v1/outbound/global": { policy: "Proxy" },
+      "/v1/outbound/global": { policy: this.globalOutboundPolicy },
       "/v1/traffic": await this.getTraffic(),
       "/v1/requests/recent": { requests: await this.getRecentRequests() },
       "/v1/policy_groups": await this.getPolicyGroups(),
@@ -440,6 +457,7 @@ export class MockSurgeClient {
       "/v1/modules": await this.getModules(),
       "/v1/scripting": await this.getScripts(),
       "/v1/events": await this.getEvents(),
+      "/v1/geoip": await this.getGeoIp("1.1.1.1"),
     };
     return {
       status: 200,
@@ -464,8 +482,119 @@ export class MockSurgeClient {
     this.outboundMode = mode;
   }
 
+  private globalOutboundPolicy = "Proxy";
+  private avoidedPolicies = new Set<string>(["HK 05"]);
+  private diagnosticSettings: DiagnosticSettings = {
+    "log-level": "notify",
+    "log-file-size-limit": 0,
+    "debug-cpu-usage": false,
+    "ponte-debug-notification": false,
+  };
+  private captureFilters: CaptureFiltersState = {
+    active: "in-memory",
+    filters: {
+      "in-memory": {
+        httpOnly: false,
+        hideCrashReporterRequests: true,
+        hideAppleRequests: false,
+        hideUDP: false,
+        type: "off",
+        keywords: [],
+        disabledKeywords: [],
+      },
+      "on-disk": {
+        httpOnly: true,
+        hideCrashReporterRequests: true,
+        hideAppleRequests: true,
+        hideUDP: true,
+        type: "pattern",
+        keywords: ["-*google*", "*"],
+        disabledKeywords: [],
+      },
+    },
+  };
+  private profileSectionStore: Record<string, { content: string; revision: string; file: string; editable: boolean; readonlyReason?: string }> = {
+    General: { content: "loglevel = notify\ninterface = 127.0.0.1", revision: "rev-general-1", file: "Surge.conf", editable: true },
+    Proxy: { content: "HK 01 = ss, 1.2.3.4, 8388, encrypt-method=aes-128-gcm, password=****\nHK 02 = ss, 1.2.3.5, 8388, encrypt-method=aes-128-gcm, password=****", revision: "rev-proxy-1", file: "Surge.conf", editable: true },
+    "Proxy Group": { content: "Proxy = select, HK 01, HK 02, JP Tokyo, SG, US LA, HK 05", revision: "rev-pg-1", file: "Surge.conf", editable: true },
+    Rule: { content: "DOMAIN-SUFFIX,apple.com,DIRECT\nGEOIP,CN,DIRECT\nFINAL,Proxy", revision: "rev-rule-1", file: "Surge.conf", editable: true },
+  };
+  private externalResources: ExternalResource[] = [
+    {
+      path: "https://example.com/rules/apple.list",
+      type: "ruleset",
+      key: "mock-res-apple",
+      local: false,
+      ready: true,
+      updatedAt: Math.floor(Date.now() / 1000) - 3600,
+      updating: false,
+      fromModule: null,
+    },
+    {
+      path: "https://example.com/rules/streaming.list",
+      type: "domainset",
+      key: "mock-res-streaming",
+      local: false,
+      ready: false,
+      updatedAt: Math.floor(Date.now() / 1000) - 86400,
+      updating: false,
+      fromModule: "Streaming Unlock",
+      error: "HTTP 503 Service Unavailable",
+    },
+    {
+      path: "local/custom.list",
+      type: "ruleset",
+      key: "mock-res-local",
+      local: true,
+      ready: true,
+      updating: false,
+      fromModule: null,
+    },
+  ];
+
   async getGlobalOutboundPolicy(): Promise<string> {
-    return "Proxy";
+    return this.globalOutboundPolicy;
+  }
+
+  async setGlobalOutboundPolicy(policy: string): Promise<void> {
+    this.globalOutboundPolicy = policy;
+  }
+
+  async getPolicyDetail(policyName: string): Promise<PolicyDetail> {
+    return {
+      name: policyName,
+      type: policyName === "DIRECT" ? "direct" : "ss",
+      server: policyName === "DIRECT" ? undefined : "masked",
+      port: policyName === "DIRECT" ? undefined : 1234,
+      "udp-relay": true,
+      tfo: false,
+    };
+  }
+
+  async getAvoidedPolicies(): Promise<string[]> {
+    return [...this.avoidedPolicies];
+  }
+
+  async setPolicyAvoided(policyName: string, avoided: boolean): Promise<AvoidedPolicies> {
+    if (avoided) this.avoidedPolicies.add(policyName);
+    else this.avoidedPolicies.delete(policyName);
+    return { policies: [...this.avoidedPolicies] };
+  }
+
+  async clearAvoidedPolicies(): Promise<AvoidedPolicies> {
+    this.avoidedPolicies.clear();
+    return { policies: [] };
+  }
+
+  async getGeoIp(ip: string): Promise<GeoIpInfo> {
+    return {
+      address: ip,
+      country: "US",
+      asn: 13335,
+      organization: "Cloudflare, Inc.",
+      "geoip-db-date": 1759800000,
+      "asn-db-date": 1759800000,
+    };
   }
 
   async getPolicies(): Promise<Policies> {
@@ -650,6 +779,7 @@ export class MockSurgeClient {
           outMaxSpeed: 760_720,
           out: 900_000_000,
           inMaxSpeed: 37_450_000,
+          testBytes: 1_842_000,
           // Two remotes exercise the aggregated (mean RTT, weighted retransmit) display.
           statistics: [
             { rttcur: 38, rttvar: 8, srtt: 42, txpackets: 21_400, txretransmitpackets: 96 },
@@ -663,6 +793,7 @@ export class MockSurgeClient {
           outMaxSpeed: 650_000,
           out: 610_000_000,
           inMaxSpeed: 22_000_000,
+          testBytes: 512_000,
         },
       },
     };
@@ -734,12 +865,68 @@ export class MockSurgeClient {
     return { delay: 42 };
   }
 
+  async getTrafficSpeed(): Promise<TrafficSpeed> {
+    const rnd = rand(tick + 7);
+    const downloadSpeedHistory = Array.from({ length: 60 }, (_, idx) => Math.floor(1500 + (idx % 7) * 620 + rnd() * 4500));
+    const uploadSpeedHistory = Array.from({ length: 60 }, (_, idx) => Math.floor(400 + (idx % 5) * 210 + rnd() * 1400));
+    return {
+      in: downloadSpeedHistory[downloadSpeedHistory.length - 1] ?? 0,
+      out: uploadSpeedHistory[uploadSpeedHistory.length - 1] ?? 0,
+      downloadSpeedHistory,
+      uploadSpeedHistory,
+    };
+  }
+
   async getModules(): Promise<Modules> {
-    return { enabled: [...this.enabledModules], available: [...this.moduleNames] };
+    return {
+      enabled: [...this.enabledModules],
+      available: [...this.moduleNames],
+      modules: this.moduleNames.map((name, idx) => ({
+        name,
+        enabled: this.enabledModules.includes(name),
+        type: idx === 0 ? "internal" : "installed",
+        description: `${name} 示例模块说明`,
+        category: idx % 2 === 0 ? "网络" : "系统",
+        header: { name, version: `1.${idx + 1}`, author: "Surge" },
+        arguments: [],
+        "updated-at": idx === 0 ? null : Math.floor(Date.now() / 1000) - 86400 * (idx + 1),
+        sections: { Rule: 2 + idx, Host: idx % 2 },
+      })),
+    };
   }
 
   async getModuleList(): Promise<ModuleInfo[]> {
-    return this.moduleNames.map((name) => ({ name, enabled: this.enabledModules.includes(name) }));
+    const raw = await this.getModules();
+    const enabled = new Set(raw.enabled);
+    const metaByName = new Map((raw.modules ?? []).map((item) => [item.name, item]));
+    return this.moduleNames.map((name) => {
+      const meta = metaByName.get(name);
+      return {
+        name,
+        enabled: enabled.has(name),
+        type: meta?.type,
+        description: meta?.description,
+        category: meta?.category,
+        header: meta?.header,
+        arguments: meta?.arguments,
+        updatedAt: meta?.["updated-at"],
+        sections: meta?.sections,
+        loadError: meta?.["load-error"],
+      };
+    });
+  }
+
+  async getModuleDetail(name: string): Promise<ModuleDetail> {
+    return {
+      name,
+      enabled: this.enabledModules.includes(name),
+      type: "installed",
+      description: `${name} 示例模块说明`,
+      header: { name, version: "1.0" },
+      arguments: [],
+      sections: { Rule: 2 },
+      text: `#!name=${name}\n#!desc=${name} 示例模块说明\n\n[Rule]\nDOMAIN-SUFFIX,example.com,DIRECT\n`,
+    };
   }
 
   async updateModule(name: string, enabled: boolean): Promise<void> {
@@ -780,7 +967,163 @@ export class MockSurgeClient {
     /* no-op */
   }
 
+  async getProfileSections(): Promise<ProfileSectionSummary[]> {
+    return Object.entries(this.profileSectionStore).map(([name, entry]) => ({
+      name,
+      file: entry.file,
+      editable: entry.editable,
+      readonlyReason: entry.readonlyReason ?? null,
+      revision: entry.revision,
+    }));
+  }
+
+  async getProfileSection(name: string): Promise<ProfileSectionContent> {
+    const entry = this.profileSectionStore[name] ?? { content: "", revision: `rev-${name}-0`, file: "Surge.conf", editable: true };
+    return { name, content: entry.content, revision: entry.revision, file: entry.file, editable: entry.editable };
+  }
+
+  async saveProfileSection(name: string, content: string): Promise<ProfileSectionSaveResult> {
+    const nextRev = `rev-${name}-${Date.now()}`;
+    const prev = this.profileSectionStore[name];
+    const changed = !prev || prev.content !== content;
+    this.profileSectionStore[name] = { content, revision: nextRev, file: prev?.file ?? "Surge.conf", editable: true };
+    return { file: prev?.file ?? "Surge.conf", changed, revision: nextRev };
+  }
+
+  async getExternalResources(): Promise<ExternalResource[]> {
+    return this.externalResources.map((item) => ({ ...item }));
+  }
+
+  async updateExternalResources(key: string): Promise<ExternalResourcesUpdateResult> {
+    const now = Math.floor(Date.now() / 1000);
+    const out: ExternalResourcesUpdateResult = {};
+    for (const item of this.externalResources) {
+      if (item.local) continue;
+      if (key === "all" || item.key === key) {
+        item.updatedAt = now;
+        item.ready = true;
+        item.error = null;
+        out[item.key] = "success";
+      }
+    }
+    return out;
+  }
+
+  async getCaptureFilters(): Promise<CaptureFiltersState> {
+    return structuredClone(this.captureFilters);
+  }
+
+  async updateCaptureFilters(patch: CaptureFilterPatch): Promise<unknown> {
+    const current = this.captureFilters.filters[patch.scope] ?? {
+      httpOnly: false,
+      hideCrashReporterRequests: true,
+      hideAppleRequests: false,
+      hideUDP: false,
+      type: "off",
+      keywords: [],
+      disabledKeywords: [],
+    };
+    const next = {
+      ...current,
+      ...(patch.httpOnly !== undefined ? { httpOnly: patch.httpOnly } : {}),
+      ...(patch.hideCrashReporterRequests !== undefined ? { hideCrashReporterRequests: patch.hideCrashReporterRequests } : {}),
+      ...(patch.hideAppleRequests !== undefined ? { hideAppleRequests: patch.hideAppleRequests } : {}),
+      ...(patch.hideUDP !== undefined ? { hideUDP: patch.hideUDP } : {}),
+      ...(patch.type !== undefined ? { type: patch.type } : {}),
+      ...(patch.keywords !== undefined ? { keywords: patch.keywords } : {}),
+      ...(patch.disabledKeywords !== undefined ? { disabledKeywords: patch.disabledKeywords } : {}),
+    };
+    this.captureFilters.filters[patch.scope] = next;
+    return { scope: patch.scope, active: this.captureFilters.active === patch.scope, filter: next };
+  }
+
+  async getCaptureSessions(includeSize = false): Promise<CaptureSessionSummary[]> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return [
+      {
+        name: "2026-12-09-102105",
+        active: false,
+        createdDate: nowSec - 1800,
+        startDate: nowSec - 1800,
+        endDate: nowSec - 1200,
+        endReason: "manual",
+        requestCount: 3,
+        source: "http-capture",
+        ...(includeSize ? { size: 245_760 } : {}),
+        limits: { time: 1800, size: 0, requestCount: 0 },
+      },
+    ];
+  }
+
+  async getCaptureSessionRequests(name: string, opts?: { offset?: number; limit?: number; filter?: string }): Promise<CaptureSessionRequestsResponse> {
+    const base = await this.getRecentRequests();
+    const filter = opts?.filter?.trim().toLowerCase() ?? "";
+    const mapped = base.slice(0, 6).map((item, idx) => ({
+      ...item,
+      key: `${String(idx + 1).padStart(6, "0")} - 10.21.0${idx} - ${item.method} - ${encodeURIComponent(item.URL)}`,
+    }));
+    const filtered = filter
+      ? mapped.filter((r) => `${r.URL} ${r.policyName} ${r.rule} ${r.method} ${r.remoteAddress}`.toLowerCase().includes(filter))
+      : mapped;
+    const offset = opts?.offset ?? 0;
+    const limit = opts?.limit ?? 100;
+    const slice = filtered.slice(offset, offset + limit);
+    return {
+      session: name,
+      active: false,
+      total: mapped.length,
+      ...(filter ? { matched: filtered.length } : {}),
+      offset,
+      returned: slice.length,
+      requests: slice,
+    };
+  }
+
+  async getCaptureSessionData(name: string, key: string, type: "request" | "response"): Promise<CaptureSessionDataResponse> {
+    const sample = type === "response"
+      ? '{"status":"ok","source":"surge-capture-session"}'
+      : '{"demo":"request-payload"}';
+    return {
+      session: name,
+      key,
+      type,
+      length: sample.length,
+      offset: 0,
+      truncated: false,
+      data: btoa(sample),
+    };
+  }
+
+  async getDiagnosticSettings(): Promise<DiagnosticSettings> {
+    return { ...this.diagnosticSettings };
+  }
+
+  async updateDiagnosticSettings(patch: DiagnosticSettings): Promise<DiagnosticSettings> {
+    this.diagnosticSettings = { ...this.diagnosticSettings, ...patch };
+    return { ...this.diagnosticSettings };
+  }
+
+  async setLogLevel(level: SurgeLogLevel): Promise<void> {
+    this.diagnosticSettings["log-level"] = level;
+  }
+
+  async restartPonte(): Promise<void> {
+    /* no-op */
+  }
+
+  async stopEngine(): Promise<void> {
+    /* no-op */
+  }
+
+  async getMitmCaBlob(): Promise<Blob> {
+    return new Blob(["MOCK-DER-CA-CERT"], { type: "application/x-x509-ca-cert" });
+  }
+
+  async getDeviceIconBlob(): Promise<Blob> {
+    return new Blob([], { type: "image/png" });
+  }
+
   async getMetrics(): Promise<string> {
-    return 'surge_build_info{version="6.11.0",build="12660",system="macOS"} 1\n';
+    return 'surge_build_info{version="6.13.0",build="13030",system="macOS"} 1\n';
   }
 }

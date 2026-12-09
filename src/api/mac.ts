@@ -8,6 +8,7 @@ export const MAC_ENDPOINTS = {
   checkProfile: "/v1/profiles/check",
   switchProfile: "/v1/profiles/switch",
   devices: "/v1/devices",
+  deviceIcon: "/v1/resources/devices-icon",
 } as const;
 export type MacFeature = "systemProxy" | "enhancedMode";
 export const featureEnabledSchema = z.object({ enabled: z.boolean() });
@@ -28,25 +29,33 @@ const deviceBytesStatSchema = z.object({
   lastMonth: z.number().nonnegative(),
   total: z.number().nonnegative(),
 });
+const nullToUndef = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((value) => (value === null ? undefined : value), schema.optional());
+
 const deviceSchema = z.object({
-  physicalAddress: z.string(),
   identifier: z.string(),
-  name: z.string(),
-  displayIPAddress: z.string(),
-  dhcpGatewayEnabled: z.boolean(),
-  vendor: z.string().optional(),
-  currentInSpeed: z.number().nonnegative().optional(),
-  currentOutSpeed: z.number().nonnegative().optional(),
-  totalBytes: z.number().nonnegative().optional(),
-  activeConnections: z.number().nonnegative().optional(),
-  inBytesStat: deviceBytesStatSchema.optional(),
-  outBytesStat: deviceBytesStatSchema.optional(),
-  totalConnections: z.number().nonnegative().optional(),
-  currentSpeed: z.number().nonnegative().optional(),
-  topHostBySingleConnectionTraffic: z.string().optional(),
-  hasTCPConnection: z.boolean().optional(),
-  hasProxyConnection: z.boolean().optional(),
-  dhcpLastSeenTimestamp: z.number().nonnegative().optional(),
+  physicalAddress: z.preprocess((v) => (v == null ? "" : v), z.string()),
+  name: z.preprocess((v) => (v == null ? "" : v), z.string()),
+  displayIPAddress: z.preprocess((v) => (v == null ? "" : v), z.string()),
+  dhcpGatewayEnabled: z.preprocess((v) => (v == null ? false : v), z.boolean()),
+  vendor: nullToUndef(z.string()),
+  currentInSpeed: nullToUndef(z.number().nonnegative()),
+  currentOutSpeed: nullToUndef(z.number().nonnegative()),
+  totalBytes: nullToUndef(z.number().nonnegative()),
+  activeConnections: nullToUndef(z.number().nonnegative()),
+  inBytesStat: nullToUndef(deviceBytesStatSchema),
+  outBytesStat: nullToUndef(deviceBytesStatSchema),
+  totalConnections: nullToUndef(z.number().nonnegative()),
+  currentSpeed: nullToUndef(z.number().nonnegative()),
+  topHostBySingleConnectionTraffic: nullToUndef(z.string()),
+  hasTCPConnection: nullToUndef(z.boolean()),
+  hasProxyConnection: nullToUndef(z.boolean()),
+  dhcpLastSeenTimestamp: nullToUndef(z.number().nonnegative()),
+  dhcpDevice: nullToUndef(
+    z.object({
+      icon: nullToUndef(z.string()),
+    }).passthrough(),
+  ),
 }).passthrough();
 const devicesSchema = z.object({ devices: z.array(deviceSchema) });
 export type GatewayDevice = z.infer<typeof deviceSchema>;

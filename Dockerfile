@@ -5,11 +5,11 @@
 #     reports "unknown" instead of a stale hard-coded revision.
 # ── Build identity ─────────────────────────────────────────────
 #   docker build \
-#     --build-arg APP_VERSION=0.5.0 \
+#     --build-arg APP_VERSION=0.6.0 \
 #     --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) \
 #     --build-arg GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) \
 #     -t surge-lan-console:$(git rev-parse --short HEAD) .
-ARG APP_VERSION=0.5.0
+ARG APP_VERSION=0.6.0
 ARG GIT_COMMIT=unknown
 ARG GIT_BRANCH=unknown
 
